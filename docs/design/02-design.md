@@ -3,7 +3,8 @@
 > 日期：2026-12-15
 > 前置：`01-审计报告.md`
 > 需求依据：`E:\261211\封装命令优化.md`
-> 状态：**待用户确认后开始实践**
+> 状态：**阶段 0 已完成**（D1、D3–D6 已定，D2 推迟）。可开始阶段 1（骨架）。
+> 决策记录见 §10。
 
 ---
 
@@ -159,34 +160,113 @@ excluded:
 ### 4.2 转换能力矩阵（诚实标注）
 
 | 目标 \ 源 | GFA 1.0 | GFA 1.1 | GBZ | ODGI | rGFA |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| P-line GFA | 本身 | `vg convert -W` | `vg convert -g` | `odgi view -g` | **不可** |
-| GBZ | `vg convert -g` | `vg convert -g` | 本身 | `odgi view -g \| vg convert` | **不可** |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| P-line GFA | 本身 | `vg convert -W` | `vg convert -g` | `odgi view -g` | **重建后可用**（§4.3.1） |
+| GBZ | `vg convert -g` | `vg convert -g` | 本身 | `odgi view -g \| vg convert` | **重建后可用** |
 | OG | `odgi build` | `odgi build` | `odgi build` | 本身 | `odgi build` |
-| deconstruct VCF | 可 | 可 | 可 | 可 | **不可** |
-| 图中单倍型 FASTA | 可 | 可 | 可 | 可 | **不可** |
+| deconstruct VCF | 可 | 可 | 可 | 可 | **重建后可用** |
+| 图中单倍型 FASTA | 可 | 可 | 可 | 可 | **重建后可用** |
 
-### 4.3 rGFA 的处理（当前最大功能缺口）
+rGFA 一列的"重建后可用"前提是 §4.3.1 的 rank 0 backbone 重建成功（`SO` 连续 + L 行存在）。
+重建失败时报 `E_RGFA_BACKBONE_BROKEN`，该列全部退回"不可"，并由 `validate` 提前判定。
 
-rGFA（minigraph 产出）只有 S/L 行加 SN/SO/SR 标签，没有路径。因此：
+### 4.3 rGFA 的处理
 
-| 模块 | rGFA 能否运行 | 说明 |
+rGFA（minigraph 产出）只有 S/L 行加 `SN`/`SO`/`SR` 标签，没有路径行。
+
+**已核实 rGFA 标签语义**（gfatools 官方 `doc/rGFA.md`、minigraph 论文 Genome Biology 2020
+§"Reference pangenome graphs"）：
+
+| 标签 | 类型 | 含义 |
 | :--- | :---: | :--- |
-| validate | 可 | 报告 `W_NO_PATHS_RGFA` |
-| prepare | 部分 | 只能生成 OG；无 GBZ、无 VCF、无单倍型 FASTA |
-| stats | 可 | 结构与拓扑统计 |
-| qc1 | 部分 | **只能跑 containment + sylph**，且输入需用户自己提供 FASTA |
-| qc2 | 部分 | **只能跑 `--mode merge`**，输入需用户自己提供 FASTA |
-| qc3 | 不可 | SKIPPED（`NA_NO_GRAPH_PATHS`） |
-| qc4 / qc5 | 不可 | SKIPPED（依赖路径长度） |
+| `SN` | Z | 节点来源的 stable sequence 名（即参考序列名，如 `chr1`） |
+| `SO` | i | 节点在该 stable sequence 上的偏移 |
+| `SR` | i | rank。**`0` = 节点在线性参考上；`>0` = 非参考** |
 
-**这是能力边界，不是缺陷**。需求文档要求"支持多种图形式"，本设计的答案是：
-rGFA 能进入的模块如实标注，**不能进入的模块明确 SKIPPED 并给出原因**，而不是
-让用户以为"跑过了"。
+L 行也带 `SR` 标签，语义相同。rGFA 规范还要求：不允许节点间 overlap、**不允许同一对节点间
+有多条边**、每个节点只对应一个来源（因此无法表示 collapsed graph）。
 
-> **待确认**：是否要为 rGFA 增加"从 SN/SO/SR 标签重建参考路径"的功能（minigraph 的
-> rGFA 带参考坐标，理论上可重建参考路径，但样本路径无法重建）。这会让 rGFA 支持
-> QC4/QC5 与 QC1 前两步。工程量中等，建议放 P2。
+**决策 D3 = B：实现参考路径重建，并按需重建样本路径。**
+
+#### 4.3.1 参考路径重建（rank 0 backbone）
+
+```
+1. 流式读 S 行，收集 SR:i:0 的节点 → 按 SN 分组
+2. 每组内按 SO 升序排序
+3. 用 L 行（SR:i:0）验证相邻性：SO[i+1] 应等于 SO[i] + len(node[i])，且存在 L 连接
+4. 全部通过 → 生成 P 行 / W 行，路径名 = SN（作为参考样本）
+5. 任一不通过 → 报 E_RGFA_BACKBONE_BROKEN，列出断裂位置，不生成路径
+```
+
+**为什么必须验证相邻性**：只按 `SO` 排序不能保证节点在图上确实相连（节点可能被后续步骤
+拆分或孤立）。只有 `SO` 连续且 L 行存在时，重建的路径才是一条真实 walk。
+
+**重建后 rGFA 的能力矩阵**：
+
+| 模块 | 重建前 | 重建后 | 说明 |
+| :--- | :---: | :---: | :--- |
+| validate | 可 | 可 | 额外报告 backbone 重建结果 |
+| prepare | 部分 | 可 | 可生成 P 行 GFA / GBZ / deconstruct VCF |
+| stats | 可 | 可 | 拓扑统计 + 参考路径校验 |
+| qc1 | 部分 | **全部** | compare_ref / vcf_score 可运行（仅参考样本） |
+| qc2 | 部分 | **probe 模式可用** | 见下方限制 |
+| qc3 | 不可 | **需样本路径** | 见 4.3.2 |
+| qc4 / qc5 | 不可 | **可** | 需要路径长度 |
+
+#### 4.3.2 样本路径重建（可选，需用户提供组装 FASTA）
+
+minigraph 的 rGFA 不记录"哪个样本走过哪些节点"。要恢复样本路径只能把每个组装重新比对回图：
+
+```bash
+# 每样本一条：输出 GAF，--vc 让 col6 直接写节点 id
+minigraph -cxasm --vc -t <threads> graph.rgfa.gz <SAMPLE>.fa > <SAMPLE>.gaf
+# GAF → W 行
+gfa-to-tabix from-gaf graph.rgfa.gz <SAMPLE>.gaf -o walks.gfa.gz
+```
+
+来源：JBrowse 2 官方文档 "Make walks for an rGFA"（`gfa-to-tabix` 工具）。
+
+**这是可选步骤**，因为：
+- 需要用户额外提供每个样本的组装 FASTA（rGFA 本身不含）
+- 每个样本一次全图比对，成本随样本数线性增长
+- 依赖 `minigraph`（pgqc 现有依赖清单里没有）与 `gfa-to-tabix`（JBrowse 生态工具）
+
+**因此 rGFA 的最终能力矩阵**：
+
+| 情况 | qc1 | qc2 | qc3 | qc4 | qc5 |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| 仅有 rGFA（无组装 FASTA） | 全部 | probe（仅参考样本的 probe，见限制） | SKIP | 可 | 可 |
+| rGFA + 组装 FASTA + `--rgfa-walks` | 全部 | probe | **可** | 可 | 可 |
+
+#### 4.3.3 重建后仍存在的限制（必须写进报告）
+
+| 限制 | 原因 | 报告状态 |
+| :--- | :--- | :--- |
+| qc2 probe 只覆盖 rank 0 区域 | 非参考节点的 `SN` 指向的是"首次贡献该序列的组装"，
+  没有样本归属信息；把 rank>0 节点全部并入会让 probe 归属不明 | `W_RGFA_PROBE_REFERENCE_ONLY` |
+| qc1 compare_ref 只对参考样本有意义 | 重建的路径只有参考一条 | `NA_SINGLE_REFERENCE_PATH` |
+| 样本级污染检测需 `--rgfa-walks` | rGFA 不含样本路径 | 未提供则 SKIP |
+| 无法检测"样本与图不一致" | 同上 | 未提供则 SKIP |
+
+> **D7（次要，已倾向）**：`minigraph` 和 `gfa-to-tabix` **不纳入** pgqc 的依赖清单。
+> `--rgfa-walks` 作为"外部预处理 + pgqc 读 W 行"的可选流程：用户自己跑那两条命令，
+> pgqc 只负责读结果。这样不引入新依赖，也不增加许可证核查范围。
+
+### 4.4 格式探测的输出
+
+`pgqc validate` 的格式探测结果写进 `validate_summary.json`：
+
+```json
+{
+  "graph": {
+    "detected_format": "rgfa",
+    "has_p_lines": false,
+    "has_w_lines": false,
+    "rgfa_tags": {"SN": true, "SO": true, "SR": true},
+    "backbone": {"status": "reconstructable", "stable_sequences": 25, "nodes_rank0": 812345}
+  }
+}
+```
 
 ---
 
@@ -229,16 +309,32 @@ rGFA 能进入的模块如实标注，**不能进入的模块明确 SKIPPED 并�
 | P 行格式错误 | FAIL | 格式规范 |
 | 无 P 行且无 W 行 | WARN | 需要路径的模块会 SKIP |
 | P 行与 W 行混用 | WARN | 建议统一 |
-| **孤立节点（度为 0 且无路径覆盖）** | FAIL | 新增硬标准 |
-| **节点数与路径数完全相同（无变异）** | WARN | 新增 |
-| **自环 / 串联重复 loop 占比 > 阈值** | WARN | 新增，默认 5% |
-| **节点度 > 阈值（异常 hub）** | WARN | 新增，默认 32 |
+| 孤立节点（度为 0 且无路径覆盖） | FAIL | 新增硬标准 |
+| 节点数与路径数完全相同（无变异） | WARN | 新增 |
+| 自环 / 串联重复 loop 占比 > 阈值 | WARN | 新增，默认 5% |
+| 节点度 > 阈值（异常 hub） | WARN | 新增，默认 32 |
 | 路径长度与节点累加不符 | FAIL | 内容匹配度 |
 | 路径覆盖矩阵不完整（缺 sample×hap×contig） | WARN | 现有 |
 | 节点长度 N50 过低 | WARN | 需按物种标定，P3 |
 
-> **待确认**：孤立节点、loop、hub 的默认阈值是我按经验给的，需要用户确认或用真实图标定。
-> 建议：先全部做成配置项、默认给保守值，报告里显示实测值与阈值。
+**决策 D4 = A：新增的三项拓扑标准全部做成配置项，默认给保守值，报告显示实测值与阈值。**
+
+理由：这三项阈值目前没有实证依据（审计 §4.x），用 HPRC 真实图统计分布再定阈值需要
+服务器跑一次 odgi，且不同物种/构建方法的分布可能差别很大。先做成配置项，
+用户可以按自己的数据调整，报告里同时给出实测值与所用阈值，让判定可复核。
+
+```yaml
+# config/default.yaml
+stats:
+  topology:
+    isolated_nodes: {level: FAIL, min_count: 1}
+    loop_fraction:   {level: WARN, max_fraction: 0.05}
+    hub_degree:      {level: WARN, max_degree: 32}
+    report_observed: true      # 报告里始终给出实测值，即使未触发阈值
+```
+
+> **后续（不阻塞封装）**：在 HPRC 真实图上统计这三项的分布，若发现保守值过严或过松，
+> 再调整默认值并把分布写进文档。
 
 ### 5.3 `qc1` 物种身份鉴定
 
@@ -277,7 +373,36 @@ rGFA 能进入的模块如实标注，**不能进入的模块明确 SKIPPED 并�
 | 模式 | 流程 | 适用 | 灵敏度 | 速度 |
 | :--- | :--- | :--- | :---: | :---: |
 | `probe`（默认） | probe 提取 → `gx align` → `gx taxify` → 报告 | 有参考路径 + phased VCF | 高 | 慢 |
-| `merge` | 所有 FASTA 合并 → `run_gx` | 无参考路径 / rGFA | 低 | 快 |
+| `merge` | 所有 FASTA 合并 → `run_gx` | 无参考路径时的回退 | 低 | 快 |
+
+**决策 D6 = A：`merge` 是无参考路径场景的回退模式，不是可选的快速初筛。**
+
+选 A 的理由：`merge` 模式的灵敏度低是结构性的（整个单倍型作为一条序列交给 FCS-GX，
+短插入被全基因组尺度的序列稀释，覆盖度过不了阈值），把它作为用户可主动选的"快速模式"
+会让用户拿到一份灵敏度未知的报告却以为是正式结论。作为回退模式时，工具已经知道
+"这里没有参考路径"，可以在报告里明确标注灵敏度下降和原因。
+
+**约束**：
+- 用户显式传 `--mode merge` 且**存在**参考路径 → 拒绝执行，报
+  `E_MERGE_MODE_REQUIRES_NO_REFERENCE`，说明"有参考路径时必须用 probe 模式"
+- 由 `validate` 判定为无参考路径 → 自动使用 `merge`，并在报告里写
+  `W_LOW_SENSITIVITY_MODE`，附上"该模式下短插入（< 5 kb）检出率显著下降"的说明
+- `merge` 模式的报告状态最高只能是 `WARN`（不能给 `PASS`），因为灵敏度未知
+
+**D3 = B 对 D6 的影响**：rGFA 重建参考路径后**也走 probe 模式**（见 §4.3.3 的限制：
+probe 只覆盖 rank 0 区域），因此 `merge` 的适用面缩小到"图确实没有可用参考路径"
+这一种情况（典型例子：PGGB 无参考图）。这是预期行为——回退模式用得越少越好。
+
+> **待验证**：`merge` 模式在真实数据上的 recall 尚未测出（261214 的 linear 一侧
+> 因 consensus 截断 bug 没有有效结果，261211 已修但未重跑）。上面关于"短插入被稀释"
+> 的描述是基于 probe 模式的机理推断，不是实测结论。服务器重跑 linprobe 后需要补上
+> merge 模式的实测 recall，再确认这段表述是否准确。
+>
+> 唯一相关的实测数据点（不能直接外推到全长）：261214 的 linear 报告在**截断到
+> 1.23 Mb** 的 consensus 上给出 6 行整序列 EXCLUDE（`agg_cont_cov` 41–57）。
+> 这说明在 1.23 Mb 这个尺度上 FCS-GX 能给出整序列判定，但不能说明 134 Mb 全长下
+> 的行为，也不能推出 recall（这 6 行只覆盖 3 个样本，且截断区域里只有约 40 个
+> truth 事件，占 4,911 个的 0.81%）。
 
 **probe 参数**（语义化，内部映射）：
 
@@ -287,6 +412,31 @@ rGFA 能进入的模块如实标注，**不能进入的模块明确 SKIPPED 并�
 | `--probe-mode` | `--mode` | `allele` |
 | `--block-gap` | 同名 | 10000 |
 | `--max-block-span` | 同名 | 100000 |
+
+**决策 D5 = A：固定 5 kb 默认 + 显式 `--probe-length`，不做随基因组大小自适应。**
+
+不做自适应的理由：目前没有跨物种（不同基因组大小、高重复区、低复杂度区）的 probe 行为
+数据，"按基因组大小缩放"没有任何实证依据，擅自引入只会让结论不可比。
+
+**替代方案：文档给出"probe 长度 ↔ 最小可检出插入长度"的定量关系表**，
+让用户按自己关心的最小污染尺度选参数（当前实测，allele 模式，flank 2500）：
+
+| 插入长度 | 事件数 | Recall@50% |
+| :--- | ---: | ---: |
+| < 1 kb | 8 | 0.000 |
+| 1–5 kb | 775 | 0.248 |
+| 5–10 kb | 852 | 0.994 |
+| 10–50 kb | 818 | 0.991 |
+| 50–200 kb | 832 | 0.990 |
+| 200–500 kb | 806 | 0.979 |
+| ≥ 500 kb | 820 | 0.966 |
+
+来源：`E:\261214\qc2_linprobe\new`（3 物种 × 30 样本，4,911 个事件，precision 0.9978）。
+
+**文档必须写明**：默认 5 kb probe 下，**1–5 kb 的插入检出率只有 25%**，<1 kb 无法检出。
+若用户关心 kb 级污染，需要**减小 probe 长度**（对应更短的 flank），但 probe 越短，
+FCS-GX 能给出的覆盖度估计越不稳定，且 probe 总数（计算量）会上升。
+这条取舍必须由用户显式选择，不能由工具默认决定。
 
 **默认值的实证依据**（审计 §4.3）：
 
@@ -513,6 +663,7 @@ pgqc/
 │   ├── test_naming.py
 │   ├── test_metadata.py
 │   ├── test_graphfmt.py
+│   ├── test_rgfa_backbone.py    # D3=B：rank 0 重建 + 相邻性校验
 │   ├── test_status.py
 │   └── test_smoke.py            # 示例数据端到端
 ├── docs/                        # mkdocs，中英双语
@@ -551,53 +702,68 @@ pgqc/
 
 ---
 
-## 10. 需要用户确认的决策点
+## 10. 决策记录
 
-以下 6 项影响后续所有实现，建议先定：
+阶段 0 已完成（2026-12-15）。D1、D3–D6 已定，D2 推迟到发布前。
 
-### D1. 仓库可见性
-`pgqc` 创建为 **private** 还是 **public**？
-- 推荐 **private**：与现有两个仓库一致；论文发表后再公开。
-- 需求文档写"GitHub 仓库全英文介绍"，未指明可见性。
+| ID | 议题 | 决策 | 落点 |
+| :---: | :--- | :--- | :--- |
+| D1 | 仓库可见性 | **private**（与现有两个仓库一致；论文发表后再公开） | 已创建 `gugou-big/pgqc` |
+| D2 | 许可证 | **推迟**，发布前再定 | — |
+| D3 | rGFA 支持深度 | **B**：从 `SN`/`SO`/`SR` 重建参考路径，按需重建样本路径 | §4.3 |
+| D4 | `stats` 拓扑硬标准阈值 | **A**：全部做成配置项，默认保守值，报告显示实测值 | §5.2 |
+| D5 | QC2 probe 长度是否自适应 | **A**：固定 5 kb 默认 + 显式 `--probe-length`，文档给定量关系表 | §5.4 |
+| D6 | QC2 `--mode merge` 定位 | **A**：无参考路径场景的回退模式，不作为可选快速初筛 | §5.4 |
 
-### D2. 许可证
-- 推荐 **MIT**（与多数生信工具兼容，HPC 用户无顾虑）
-- 需先核查 fcs-gx 许可证是否允许再分发（只调用不打包则通常无碍）
+### D1 仓库可见性
+`pgqc` 创建为 **private**。需求文档写"GitHub 仓库全英文介绍"，未指明可见性；
+按现有两个仓库（`PanHiC`、`pangenome-qc`）的惯例保持私有。
 
-### D3. rGFA 支持深度
-- **A（推荐，P1）**：如实标注 rGFA 能/不能进入的模块，不能的 SKIPPED + 原因
-- **B（P2，额外工作量）**：从 SN/SO/SR 标签重建参考路径，使 rGFA 支持 QC4/QC5 与 QC1 前两步
+### D2 许可证（推迟）
+发布前再定。倾向 MIT（与多数生信工具兼容，HPC 用户无顾虑），但需先核查
+fcs-gx / vg / odgi / sylph / sourmash / kmc 的许可证兼容性（审计遗留项）。
+**在 LICENSE 落地前，仓库内不写许可证声明**，README 里保持"to be decided"。
 
-### D4. `stats` 新增拓扑硬标准的阈值
-孤立节点、loop 占比、hub 度阈值是我按经验给的（5%、32）。是否：
-- **A（推荐）**：先做成配置项，默认保守值，报告显示实测值
-- **B**：先在 HPRC 真实图上统计分布，用分布定阈值（需要服务器跑一次 odgi）
+### D3 rGFA 支持深度 = B
+从 `SN`/`SO`/`SR` 标签重建 rank 0 参考路径（必须验证 `SO` 连续 + L 行存在），
+使 rGFA 支持 QC1 全部步骤、QC2 probe 模式、QC4/QC5；样本路径需用户提供组装 FASTA
+后用 `minigraph -cxasm --vc` + `gfa-to-tabix from-gaf` 重建（可选）。详见 §4.3。
 
-### D5. QC2 probe 默认长度是否随基因组大小自适应
-需求文档问"probe 长度在面对不同物种（基因组大小）时，是否应该有适配性调整"。
-- **A（推荐）**：固定 5 kb 默认 + 显式 `--probe-length`，文档给"probe 长度 ↔ 最小可检出
-  插入长度"关系表（当前数据：5 kb probe → 1–5 kb 插入 recall 0.25，5 kb+ 0.97–0.99）
-- **B**：按基因组大小自动缩放（无实证依据，不推荐）
+### D4 `stats` 拓扑硬标准阈值 = A
+孤立节点、loop 占比、hub 度三项全部做成配置项，默认保守值（FAIL / 5% / 32），
+报告始终显示实测值与所用阈值。后续在 HPRC 真实图上统计分布后再调整默认值，
+但不阻塞封装。详见 §5.2。
 
-### D6. QC2 `--mode merge` 的定位
-- **A（推荐）**：作为无参考路径/rGFA 的**回退模式**，报告明确标注"低灵敏度模式"
-- **B**：作为可选的快速初筛模式（用户可主动选）
+### D5 QC2 probe 长度 = A
+固定 5 kb 默认 + 显式 `--probe-length`，不做随基因组大小自适应（无实证依据）。
+文档给出"probe 长度 ↔ 最小可检出插入长度"的定量关系表。详见 §5.4。
+
+### D6 QC2 `--mode merge` = A
+`merge` 是无参考路径场景的回退模式。有参考路径时显式传 `--mode merge` 会被拒绝。
+`merge` 模式报告状态最高只能是 WARN。详见 §5.4。
+
+### 遗留的次要决策（不阻塞阶段 1）
+
+| ID | 议题 | 倾向 |
+| :---: | :--- | :--- |
+| D7 | `minigraph` / `gfa-to-tabix` 是否纳入依赖清单 | **不纳入**：`--rgfa-walks` 作为"外部预处理 + pgqc 读 W 行"的可选流程，用户自己跑那两条命令 |
+| D8 | 依赖许可证核查范围 | 写 LICENSE 前逐个确认，纳入阶段 8 |
 
 ---
 
 ## 11. 实施阶段划分
 
 | 阶段 | 内容 | 产出 | 预估 |
-| :---: | :--- | :--- | :--- |
-| 0 | 确认 D1–D6 | — | — |
-| 1 | 骨架：CLI、config、checkpoint、logging、status、naming、graphfmt | 可运行的空壳 + 单元测试 | 中 |
+| :---: | :--- | :--- | :---: |
+| 0 | 确认 D1–D6 | — | **已完成** |
+| 1 | 骨架：CLI、config、checkpoint、logging、status、naming、graphfmt（含 rGFA 探测与 backbone 重建） | 可运行的空壳 + 单元测试 | 中 |
 | 2 | `validate` + `db` | 预检可用 | 中 |
 | 3 | `prepare` + `stats` | 数据准备与统计可用 | 中 |
 | 4 | 迁移 QC1/QC2/QC3/QC4/QC5 | 各模块可独立运行 | 大 |
 | 5 | `report`（HTML + summary.json + i18n） | 报告可用 | 中 |
 | 6 | 示例数据 + smoke test + CI | 安装可验证 | 中 |
 | 7 | 中英双语文档 | 用户可用 | 中 |
-| 8 | 性能优化（QC2 内存、QC3 并行） | 大图可跑 | 大 |
+| 8 | 性能优化（QC2 内存、QC3 并行）+ 许可证核查 | 大图可跑、可发布 | 大 |
 
 **建议先做阶段 1–3**（骨架 + validate + db + prepare + stats），产出可验证的骨架后
 再迁 QC 模块——因为 QC 模块的迁移依赖 `validate` 判定的分支和 `prepare` 的产物。
@@ -611,3 +777,4 @@ pgqc/
 - 不做 QC3 并行（P2）
 - 不做 Docker/Apptainer（P3）
 - 不迁移 benchmark / 模拟代码
+- 不写 LICENSE（D2 推迟到发布前）

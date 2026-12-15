@@ -150,6 +150,12 @@ GX_DIST=/home1/gulin/code/fcs-gx/dist
 minigraph 构建的图完全无法进入 QC1/QC2/QC3，只能做 QC4/QC5 和基本统计。而需求里明确写了
 要支持 rGFA。这是当前最大的功能缺口。
 
+> **阶段 0 决策（D3 = B）**：rGFA 的 `SN`/`SO`/`SR` 标签语义已核实（gfatools 官方
+> `doc/rGFA.md`、minigraph 论文），rank 0 节点按 `SN` 分组、按 `SO` 排序即参考
+> backbone，因此可以重建参考路径。设计见 `02-设计文档.md` §4.3。样本路径需用户
+> 提供组装 FASTA 后用 minigraph 重新比对回图（可选）。
+> **本节描述的是现有代码的缺口，不是最终能力边界。**
+
 ### 3.3 参考样本要人工指定
 
 `prepare_data.sh` 的 `-P/--ref-sample` 必须显式给（或从 W/P 行推断）。给错不会报错，
