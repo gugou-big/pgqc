@@ -1,0 +1,103 @@
+# pgqc — PanGenome Quality Control
+
+Quality control for **pangenome graphs and their companion haplotype assemblies**.
+
+`pgqc` checks assembly-level and graph-level integrity and consistency of a *built*
+pangenome graph before it enters a database. It does **not** do read-level QC, gene
+annotation, BUSCO, or any sequence-content analysis.
+
+## Scope
+
+| Aspect | Coverage |
+| :--- | :--- |
+| Organisms | animals, plants, prokaryotes |
+| Graph formats | GFA 1.0 (P lines), GFA 1.1 (W lines), GBZ, ODGI, rGFA |
+| Build methods | any — the pipeline branches on *whether a usable reference path exists*, never on the builder's name |
+| Level | assembly + graph only |
+
+## Quality control points
+
+| ID | Check | What it detects |
+| :--- | :--- | :--- |
+| `stats` | Graph statistics and topology | malformed segments/links/paths, isolated nodes, loops, hubs, path-length mismatches |
+| `qc1` | Species identity | mislabelled samples, foreign sequence at genus level and above |
+| `qc2` | Foreign contamination | cross-species sequence via FCS-GX (probe or merge mode), vector/adapter carry-over |
+| `qc3` | Graph–assembly consistency | regions present in the graph but absent from the assembly, and vice versa |
+| `qc4` | Genome size | per-sample haploid size outside the species' accepted range |
+| `qc5` | Abnormally short sequences | paths below a user-defined length threshold |
+
+Every check emits a uniform status — `PASS` / `WARN` / `FAIL` / `SKIPPED` / `NA` —
+with a reason code, the observed value, the threshold that was applied, and a suggested
+action. Results are written both as a self-contained HTML report (bilingual zh/en) and as
+machine-readable `summary.json` for database ingestion.
+
+## Commands
+
+```
+pgqc validate   metadata and input pre-flight (no heavy computation)
+pgqc prepare    format unification, graph haplotype extraction, deconstruct VCF, sketches
+pgqc stats      graph statistics and topological hard checks
+pgqc qc1        species identity
+pgqc qc2        foreign contamination
+pgqc qc3        graph–assembly consistency
+pgqc qc4        genome size
+pgqc qc5        abnormally short sequences
+pgqc report     aggregate report (HTML + summary.json)
+pgqc run        run the whole pipeline in order
+pgqc db         database management (list / download / check / info)
+pgqc util       helpers (annotate-bed / compare-samples / clip)
+```
+
+All commands share `--metadata`, `--outdir`, `--tmpdir`, `--threads` (a single total
+thread budget, distributed internally so jobs never oversubscribe), `--config`,
+`--log-level`, `--resume` / `--force`, and `--lang`.
+
+## Status
+
+This repository is at the **design stage**. The audit of the existing research code and
+the packaging design are in [`docs/design/`](docs/design/):
+
+- [`01-audit.md`](docs/design/01-audit.md) — audit of the existing implementation: what
+  works, what diverged, what blocks a submitter, what a pangenome expert would question,
+  and a prioritised task list.
+- [`02-design.md`](docs/design/02-design.md) — command surface, metadata schema, format
+  detection matrix, per-module design, status model, checkpointing, repository layout,
+  and the open decisions that still need an answer before implementation.
+
+These two documents are written in Chinese; they are working design documents and have
+not been translated yet. The user-facing documentation will be bilingual (zh/en) as
+specified in the design.
+
+Implementation has not started. The research code it will be built from lives in a
+separate, now-archived repository.
+
+## Data requirements
+
+| Database | Used by | Size | Update |
+| :--- | :--- | :--- | :--- |
+| Sylph GTDB r232 | QC1 (prokaryotes) | ~19 GB | manual download + path |
+| Sylph eukaryotic | QC1 (eukaryotes) | TBD | manual download + path |
+| Sylph viral (off by default) | QC1 (viruses) | 170 MB | manual download + path |
+| NCBI taxdump | validate + QC2 taxonomy | ~500 MB | manual download + path |
+| FCS-GX database | QC2 contamination | **464 GiB** | official distribution |
+| UniVec | QC2 vector/adapter | small | manual download + path |
+| Species genome sizes | QC4 | small | manual download + path |
+
+All databases support offline use (manual download + explicit path in the config). The
+version and date of every database actually used are recorded in the report, so a result
+can be reproduced.
+
+## Resource notes
+
+FCS-GX is the hard requirement. Measured on the reference setup: loading the database
+takes about 2 h, a full screening run about 3 h 20 min, and the process needs the 464 GiB
+database resident in memory. `pgqc validate` estimates memory, disk and wall time before
+any heavy step runs, and warns when the machine is too small.
+
+## Citation
+
+To be added once the accompanying manuscript is published.
+
+## License
+
+To be decided — see decision D2 in the design document.
