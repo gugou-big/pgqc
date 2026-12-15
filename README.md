@@ -54,22 +54,52 @@ thread budget, distributed internally so jobs never oversubscribe), `--config`,
 
 ## Status
 
-This repository is at the **design stage**. The audit of the existing research code and
-the packaging design are in [`docs/design/`](docs/design/):
+**Stage 1 (skeleton) is implemented and tested.** What exists today:
+
+| Component | State |
+| :--- | :--- |
+| `pgqc status` | status model (`PASS`/`WARN`/`FAIL`/`SKIPPED`/`NA`), reason codes, exit-code mapping |
+| `pgqc naming` | PanSN and custom-regex path naming — the single source of truth for every name rule |
+| `pgqc graphfmt` | format detection by file content; rGFA rank-0 backbone reconstruction with adjacency verification |
+| `pgqc config` | defaults + YAML + `PGQC_<SECTION>_<KEY>` environment overrides; thread-budget splitting; provenance checks |
+| `pgqc checkpoint` | resume only when status, parameter hash and outputs all still agree |
+| `pgqc logging` | per-command log file plus a machine-readable run record (command line, tool versions, parameters, timing, peak RSS) |
+| `pgqc runner` | subprocess wrapper that deletes declared outputs on failure, so a truncated file can never be reused |
+| `pgqc metadata` | metadata schema, structural validation, worked example |
+| `pgqc db` | database registry with `list` / `info` / `check` / `download` |
+| `pgqc i18n` | bilingual (en/zh) reason-code catalogue, key-for-key identical in both languages |
+| `pgqc cli` | every command parses, resolves its inputs and reports a plan (`--dry-run`); no QC module wired yet |
+
+188 unit tests pass. The QC modules themselves (stages 2–5: `validate`, `prepare`,
+`stats`, `qc1`–`qc5`, `report`) are **not implemented yet** — a module without an
+implementation returns exit code 4 (`SKIPPED`) and says so in the log.
+
+The audit of the existing research code and the packaging design are in
+[`docs/design/`](docs/design/):
 
 - [`01-audit.md`](docs/design/01-audit.md) — audit of the existing implementation: what
   works, what diverged, what blocks a submitter, what a pangenome expert would question,
   and a prioritised task list.
 - [`02-design.md`](docs/design/02-design.md) — command surface, metadata schema, format
   detection matrix, per-module design, status model, checkpointing, repository layout,
-  and the open decisions that still need an answer before implementation.
+  and the stage-0 decisions (D1–D6).
 
 These two documents are written in Chinese; they are working design documents and have
 not been translated yet. The user-facing documentation will be bilingual (zh/en) as
 specified in the design.
 
-Implementation has not started. The research code it will be built from lives in a
-separate, now-archived repository.
+## Install (development)
+
+```bash
+python -m pip install -e ".[dev]"
+pgqc --version
+pgqc init                 # writes pgqc-metadata.yaml and pgqc-config.yaml
+python -m pytest tests/ -q
+```
+
+External tools (vg, odgi, bcftools, samtools, sourmash, sylph, kmc, FCS-GX) are only
+needed by the QC modules, which are not wired yet. `pgqc db list` shows what each
+database is for and how large it is.
 
 ## Data requirements
 

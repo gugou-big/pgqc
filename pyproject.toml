@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pgqc"
+version = "0.1.0"
+description = "Quality control for pangenome graphs and their companion haplotype assemblies"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "TBD" }
+authors = [{ name = "Gu Lin" }]
+keywords = ["pangenome", "graph", "quality control", "GFA", "assembly"]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = [
+    "PyYAML>=6.0",
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+report = ["matplotlib>=3.7"]
+dev = ["pytest>=7.4"]
+
+[project.scripts]
+pgqc = "pgqc.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/gugou-big/pgqc"
+
+[tool.setuptools]
+packages = ["pgqc", "pgqc.modules", "pgqc.report"]
+
+[tool.setuptools.package-data]
+pgqc = ["i18n/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

@@ -1,0 +1,318 @@
+"""Metadata schema and validation.
+
+The metadata file is the contract between a submitter and pgqc.  Everything
+that cannot be derived from the graph itself — which species, which sample names
+are expected, which assemblies belong to which haplotype — has to be declared
+here, because the graph only says what is *in* it, not what was *meant* to be in
+it.  Catching a mismatch before any heavy step runs is the whole point of
+``pgqc validate``.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field, asdict
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    import yaml
+except ImportError as exc:                              # pragma: no cover
+    raise ImportError("pgqc needs PyYAML") from exc
+
+from .naming import PathScheme, scheme_from_metadata
+
+SCHEMA_VERSION = 1
+
+
+class MetadataError(ValueError):
+    """The metadata file is missing a required field or is malformed."""
+
+
+@dataclass
+class Sample:
+    name: str
+    ploidy: Optional[int] = None
+    haplotypes: List[str] = field(default_factory=list)
+    assembly: Dict[str, str] = field(default_factory=dict)
+
+    @property
+    def has_assembly(self) -> bool:
+        return bool(self.assembly)
+
+
+@dataclass
+class Metadata:
+    """Parsed metadata.  Paths are resolved relative to the metadata file."""
+
+    path: str
+    schema_version: int = SCHEMA_VERSION
+    species_name: str = ""
+    taxid: Optional[int] = None
+    graph_file: str = ""
+    graph_format: str = "auto"
+    build_method: str = ""
+    build_version: str = ""
+    reference_name: Optional[str] = None
+    reference_fasta: Optional[str] = None
+    naming_scheme: str = "pansn"
+    naming_regex: Optional[str] = None
+    samples: List[Sample] = field(default_factory=list)
+    organelle_contigs: List[str] = field(default_factory=list)
+    sex_chromosomes: List[str] = field(default_factory=list)
+    unplaced_prefixes: List[str] = field(default_factory=list)
+    samples_file: Optional[str] = None
+
+    # ── derived ──────────────────────────────────────────────────────────
+    def scheme(self) -> PathScheme:
+        return PathScheme(self.naming_scheme, self.naming_regex)
+
+    @property
+    def has_reference(self) -> bool:
+        return bool(self.reference_name)
+
+    @property
+    def sample_names(self) -> List[str]:
+        return [s.name for s in self.samples]
+
+    @property
+    def any_assembly(self) -> bool:
+        return any(s.has_assembly for s in self.samples)
+
+    def resolve(self, p: Optional[str]) -> Optional[str]:
+        """Resolve ``p`` against the directory holding the metadata file."""
+        if not p:
+            return None
+        if os.path.isabs(p):
+            return p
+        return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(self.path)), p))
+
+    def assembly_paths(self) -> Dict[str, Dict[str, str]]:
+        """``{sample: {hap: resolved_path}}`` for every declared assembly."""
+        out: Dict[str, Dict[str, str]] = {}
+        for s in self.samples:
+            if s.assembly:
+                out[s.name] = {h: self.resolve(p) for h, p in s.assembly.items()}
+        return out
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def _as_list(v: Any) -> List[str]:
+    if v is None:
+        return []
+    if isinstance(v, str):
+        return [x.strip() for x in v.split(",") if x.strip()]
+    return [str(x) for x in v]
+
+
+def _parse_samples(raw: Any, base: str) -> List[Sample]:
+    out: List[Sample] = []
+    for item in raw or []:
+        if isinstance(item, str):
+            out.append(Sample(name=item))
+            continue
+        if not isinstance(item, dict) or not item.get("name"):
+            raise MetadataError(f"sample entry needs a 'name': {item!r}")
+        asm = item.get("assembly") or {}
+        if isinstance(asm, str):
+            asm = {"1": asm}
+        out.append(Sample(
+            name=str(item["name"]),
+            ploidy=int(item["ploidy"]) if item.get("ploidy") is not None else None,
+            haplotypes=_as_list(item.get("haplotypes")),
+            assembly={str(k): str(v) for k, v in asm.items()},
+        ))
+    return out
+
+
+def _samples_from_tsv(path: str) -> List[Sample]:
+    """Read a sample table: ``sample``, optional ``ploidy``/``haplotypes``/``assembly``."""
+    out: List[Sample] = []
+    with open(path, "r", encoding="utf-8") as fh:
+        header: Optional[List[str]] = None
+        for line in fh:
+            line = line.rstrip("\n").rstrip("\r")
+            if not line or line.startswith("#"):
+                continue
+            cols = line.split("\t")
+            if header is None:
+                header = [c.strip().lower() for c in cols]
+                if "sample" not in header and "name" not in header:
+                    # Not a header after all: treat as a plain name list.
+                    header = ["sample"]
+                    cols = cols[:1]
+                else:
+                    continue
+            row = dict(zip(header, cols))
+            name = row.get("sample") or row.get("name")
+            if not name:
+                continue
+            asm_raw = row.get("assembly", "")
+            asm: Dict[str, str] = {}
+            if asm_raw:
+                # "1=path.fa;2=path2.fa" or a single path for hap 1
+                if "=" in asm_raw:
+                    for part in asm_raw.split(";"):
+                        if "=" in part:
+                            h, p = part.split("=", 1)
+                            asm[h.strip()] = p.strip()
+                else:
+                    asm["1"] = asm_raw.strip()
+            out.append(Sample(
+                name=name,
+                ploidy=int(row["ploidy"]) if row.get("ploidy", "").strip().isdigit() else None,
+                haplotypes=_as_list(row.get("haplotypes", "")),
+                assembly=asm,
+            ))
+    return out
+
+
+def load(path: str) -> Metadata:
+    """Parse and structurally validate a metadata YAML file.
+
+    Only structure is checked here; whether the declared files exist and agree
+    with the graph is ``pgqc validate``'s job.
+    """
+    if not os.path.exists(path):
+        raise MetadataError(f"metadata file not found: {path}")
+    with open(path, "r", encoding="utf-8") as fh:
+        raw = yaml.safe_load(fh) or {}
+    if not isinstance(raw, dict):
+        raise MetadataError(f"{path}: top level must be a mapping")
+
+    ver = raw.get("schema_version", SCHEMA_VERSION)
+    if int(ver) != SCHEMA_VERSION:
+        raise MetadataError(
+            f"unsupported schema_version {ver!r} (this pgqc reads version {SCHEMA_VERSION})")
+
+    species = raw.get("species") or {}
+    graph = raw.get("graph") or {}
+    naming = raw.get("naming") or {}
+    excluded = raw.get("excluded") or {}
+    reference = graph.get("reference") or {}
+
+    md = Metadata(
+        path=path,
+        schema_version=int(ver),
+        species_name=str(species.get("name") or ""),
+        taxid=int(species["taxid"]) if species.get("taxid") is not None else None,
+        graph_file=str(graph.get("file") or ""),
+        graph_format=str(graph.get("format") or "auto"),
+        build_method=str(graph.get("build_method") or ""),
+        build_version=str(graph.get("build_version") or ""),
+        reference_name=reference.get("name") or None,
+        reference_fasta=reference.get("fasta") or None,
+        naming_scheme=str(naming.get("scheme") or "pansn"),
+        naming_regex=naming.get("regex") or None,
+        organelle_contigs=_as_list(excluded.get("organelle_contigs")),
+        sex_chromosomes=_as_list(excluded.get("sex_chromosomes")),
+        unplaced_prefixes=_as_list(excluded.get("unplaced_prefix")),
+    )
+
+    # Fail early on a naming scheme that cannot parse anything, rather than
+    # after a multi-hour prepare step.
+    try:
+        md.scheme()
+    except ValueError as exc:
+        raise MetadataError(f"naming: {exc}") from exc
+
+    if raw.get("samples_file"):
+        md.samples_file = raw["samples_file"]
+        tsv = md.resolve(md.samples_file)
+        if not tsv or not os.path.exists(tsv):
+            raise MetadataError(f"samples_file not found: {md.samples_file}")
+        md.samples = _samples_from_tsv(tsv)
+    else:
+        md.samples = _parse_samples(raw.get("samples"), os.path.dirname(path))
+
+    problems = structural_problems(md)
+    if problems:
+        raise MetadataError("metadata is not usable:\n  - " + "\n  - ".join(problems))
+    return md
+
+
+def structural_problems(md: Metadata) -> List[str]:
+    """Problems detectable without touching the graph or the databases."""
+    out: List[str] = []
+    if not md.species_name:
+        out.append("species.name is required")
+    if md.taxid is None:
+        out.append("species.taxid is required (used for taxonomy and QC2 ranks)")
+    if not md.graph_file:
+        out.append("graph.file is required")
+    if md.naming_scheme == "custom" and not md.naming_regex:
+        out.append("naming.scheme 'custom' requires naming.regex")
+    if not md.samples:
+        out.append("no samples declared (samples: or samples_file:)")
+
+    seen: Dict[str, int] = {}
+    for s in md.samples:
+        seen[s.name] = seen.get(s.name, 0) + 1
+    dupes = sorted(n for n, c in seen.items() if c > 1)
+    if dupes:
+        out.append(f"duplicate sample names: {dupes[:5]}")
+
+    for s in md.samples:
+        if s.ploidy is not None and s.ploidy < 1:
+            out.append(f"sample {s.name}: ploidy must be >= 1")
+        if s.haplotypes and s.ploidy is not None and len(s.haplotypes) > s.ploidy:
+            out.append(f"sample {s.name}: {len(s.haplotypes)} haplotypes declared "
+                       f"but ploidy is {s.ploidy}")
+        for hap in s.assembly:
+            if s.haplotypes and hap not in s.haplotypes:
+                out.append(f"sample {s.name}: assembly given for haplotype {hap!r} "
+                           f"which is not in haplotypes {s.haplotypes}")
+
+    if md.reference_fasta and not md.reference_name:
+        out.append("graph.reference.fasta given without graph.reference.name")
+    return out
+
+
+def write_example(path: str) -> None:
+    """Write a commented example metadata file."""
+    example = """\
+# pgqc metadata (schema_version 1)
+schema_version: 1
+
+species:
+  name: Homo sapiens          # checked against the taxdump
+  taxid: 9606
+
+graph:
+  file: hprc-v1.1-mc-chm13.gfa.gz
+  format: auto                # auto | gfa1.0 | gfa1.1 | gbz | odgi | rgfa
+  build_method: minigraph-cactus
+  build_version: "2.8.1"
+  reference:                  # omit or set name: null when the graph has no reference path
+    name: CHM13
+    fasta: chm13_v2.0.fa.gz   # optional; only used to verify the reference path length
+
+naming:
+  scheme: pansn               # pansn | custom
+  # regex: '^(?P<sample>[^_]+)_(?P<hap>\\d+)_(?P<contig>.+)$'   # required for custom
+
+samples:
+  - name: HG01106
+    ploidy: 2
+    haplotypes: ["1", "2"]
+    assembly:                 # optional; needed for QC3
+      "1": HG01106_mat.fa.gz
+      "2": HG01106_pat.fa.gz
+  - name: HG01071
+    ploidy: 2
+    haplotypes: ["1", "2"]
+
+# or, for many samples, point at a TSV with columns
+#   sample <TAB> ploidy <TAB> haplotypes <TAB> assembly
+# assembly as "1=mat.fa;2=pat.fa" or a single path for haplotype 1
+# samples_file: samples.tsv
+
+excluded:
+  organelle_contigs: [chrM, MT, chrC, CP]
+  sex_chromosomes: [chrX, chrY]
+  unplaced_prefix: [HLA-, chrUn_]
+"""
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(example)

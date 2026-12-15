@@ -1,0 +1,282 @@
+"""Configuration: defaults, YAML file, environment overrides.
+
+Precedence, lowest to highest::
+
+    config/default.yaml  <  --config file  <  environment  <  command line
+
+Environment variables are ``PGQC_<SECTION>_<KEY>`` in upper case, so
+``PGQC_QC2_MIN_RANK=cross_class`` overrides ``qc2.min_rank``.  This is what
+makes a single conda environment workable on a cluster without editing files.
+
+Every threshold block carries a ``provenance`` field.  A threshold whose origin
+is not recorded is a threshold nobody can defend, so :func:`validate_provenance`
+reports any block that omits it.
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+
+try:
+    import yaml
+except ImportError as exc:                              # pragma: no cover
+    raise ImportError(
+        "pgqc needs PyYAML (pip install pyyaml / conda install pyyaml)") from exc
+
+
+#: Shipped defaults.  ``config/default.yaml`` mirrors this and may extend it;
+#: keeping a copy here means the package works before any file is found.
+DEFAULTS: Dict[str, Any] = {
+    "resources": {
+        "threads": 0,                 # 0 = auto: min(nproc, 40)
+        "tmpdir": "",
+        "keep_intermediate": False,
+    },
+    "databases": {
+        "taxdump": "",
+        "sylph_gtdb": "",
+        "sylph_euk": "",
+        "sylph_viral": "",            # empty = viral screen off (see design §5.3)
+        "fcs_gx": "",
+        "univec": "",
+        "genome_size": "",
+    },
+    "prepare": {
+        "keep_fa": False,
+        "sketch_scaled": 30000,
+        "min_haplotype_len_ratio": 0.5,
+    },
+    "stats": {
+        "topology": {
+            "isolated_nodes": {"level": "FAIL", "min_count": 1},
+            "loop_fraction": {"level": "WARN", "max_fraction": 0.05},
+            "hub_degree": {"level": "WARN", "max_degree": 32},
+            "report_observed": True,
+        },
+    },
+    "qc1": {
+        "rank_level": "genus",
+        "top_k": 2,
+        "pass_threshold": 0.95,
+        "warn_threshold": 0.80,
+        "scaled": 30000,
+        "min_sketch_size": 100_000,
+        "skip_taxids": [],
+        "provenance": {
+            "source": "documentation/docs/12-QC-v2设计方案.md §12.3",
+            "dataset": "HPRC Minigraph-Cactus, human chr10",
+            "date": "2026-11",
+            "caveat": "draft thresholds; not validated on non-target populations",
+        },
+    },
+    "qc2": {
+        "mode": "probe",
+        "probe_length": 5000,
+        "probe_mode": "allele",
+        "block_gap": 10000,
+        "max_block_span": 100000,
+        "min_rank": "cross_phylum",
+        "merge_gap": 1000,
+        "report_min_coverage": 0.5,
+        "min_variant_overlap_bp": 1000,
+        "adapter_match_mode": "exact",
+        "adapter_tiers": "50:0.98,100:0.94,200:0.90",
+        "provenance": {
+            "source": "E:/261208/qc2_out/qc2_thresholds.tsv",
+            "dataset": "HPRC chr10 + 12-species panel, 72 samples",
+            "date": "2026-12-08",
+            "caveat": "cross_order / within_order / within_family have no positive "
+                      "samples in the calibration set and are not calibrated",
+        },
+    },
+    "qc3": {
+        "score_engine": "hybrid",
+        "graph_vs_assembly": 0.90,
+        "within_graph": 0.99,
+        "length_ratio_min": 0.5,
+        "length_ratio_max": 2.0,
+        "per_job_threads": 8,
+        "provenance": {
+            "source": "qc3_v2.sh PASS_THRESHOLD",
+            "dataset": "HPRC HG01106 / HG01071",
+            "date": "2026-11",
+            "caveat": "single-sample validation",
+        },
+    },
+    "qc4": {
+        "genome_size_db": {"backend": "tsv", "tsv": "", "mysql": None},
+        "provenance": {
+            "source": "NCBI species_genome_size",
+            "dataset": "NCBI genome size records",
+            "date": "see file",
+            "caveat": "ranges depend on the database version",
+        },
+    },
+    "qc5": {
+        "short_threshold_bp": 200,
+        "min_depth": None,
+        "provenance": {
+            "source": "qc45_genome_size_check.py default",
+            "dataset": "none",
+            "date": "2026-11",
+            "caveat": "user-defined; no calibration behind the default",
+        },
+    },
+    "report": {
+        "lang": "en",
+        "max_table_rows": 500,
+    },
+}
+
+
+def deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+    """Recursively merge ``override`` into a copy of ``base``."""
+    out = copy.deepcopy(base)
+    for k, v in (override or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def _coerce(value: str, template: Any) -> Any:
+    """Cast an environment string to the type of the default it overrides."""
+    if isinstance(template, bool):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    if isinstance(template, int) and not isinstance(template, bool):
+        try:
+            return int(value)
+        except ValueError:
+            return value
+    if isinstance(template, float):
+        try:
+            return float(value)
+        except ValueError:
+            return value
+    if isinstance(template, list):
+        return [x.strip() for x in value.split(",") if x.strip()]
+    return value
+
+
+def env_overrides(cfg: Dict[str, Any], prefix: str = "PGQC_") -> Dict[str, Any]:
+    """Apply ``PGQC_<SECTION>_<KEY>`` environment variables to ``cfg``.
+
+    The name is built from the *actual* path of each leaf, so a key that itself
+    contains underscores is unambiguous: ``stats.topology.hub_degree.max_degree``
+    becomes ``PGQC_STATS_TOPOLOGY_HUB_DEGREE_MAX_DEGREE``.  Only leaves that
+    already exist are read, so a typo cannot create a setting nothing uses.
+    """
+    for path, leaf in _walk_leaves(cfg):
+        if isinstance(leaf, dict):
+            continue
+        var = prefix + "_".join(p.upper() for p in path)
+        if var in os.environ:
+            target = _resolve(cfg, path[:-1])
+            if isinstance(target, dict):
+                target[path[-1]] = _coerce(os.environ[var], leaf)
+    _warn_env_collisions(cfg, prefix)
+    return cfg
+
+
+def _walk_leaves(node: Any, path: Tuple[str, ...] = ()) -> Iterator[Tuple[Tuple[str, ...], Any]]:
+    """Yield ``(path, leaf)`` for every non-dict value, depth first."""
+    if not isinstance(node, dict):
+        return
+    for key, value in node.items():
+        here = path + (key,)
+        if isinstance(value, dict):
+            yield from _walk_leaves(value, here)
+        else:
+            yield here, value
+
+
+def _resolve(node: Dict[str, Any], path: Tuple[str, ...]) -> Any:
+    cur: Any = node
+    for part in path:
+        cur = cur[part]
+    return cur
+
+
+def _warn_env_collisions(cfg: Dict[str, Any], prefix: str) -> None:
+    """Warn when two different config paths map to the same variable name.
+
+    ``a.b_c`` and ``a_b.c`` both become ``PGQC_A_B_C``; only the last one read
+    would win, silently.  A warning is the least a user deserves here.
+    """
+    seen: Dict[str, Tuple[str, ...]] = {}
+    for path, leaf in _walk_leaves(cfg):
+        if isinstance(leaf, dict):
+            continue
+        var = prefix + "_".join(p.upper() for p in path)
+        if var in seen and seen[var] != path:
+            import warnings
+            warnings.warn(
+                f"environment variable {var} is ambiguous: it maps to both "
+                f"{'.'.join(seen[var])} and {'.'.join(path)}; the last one wins",
+                RuntimeWarning, stacklevel=3)
+        seen[var] = path
+
+
+def load(path: Optional[str] = None, apply_env: bool = True) -> Dict[str, Any]:
+    """Load the configuration: defaults, then ``path``, then environment."""
+    cfg = copy.deepcopy(DEFAULTS)
+    if path:
+        with open(path, "r", encoding="utf-8") as fh:
+            user = yaml.safe_load(fh) or {}
+        if not isinstance(user, dict):
+            raise ValueError(f"{path}: top level must be a mapping")
+        cfg = deep_merge(cfg, user)
+    if apply_env:
+        cfg = env_overrides(cfg)
+    return cfg
+
+
+def get(cfg: Dict[str, Any], dotted: str, default: Any = None) -> Any:
+    """``get(cfg, 'qc2.min_rank')``."""
+    cur: Any = cfg
+    for part in dotted.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return default
+        cur = cur[part]
+    return cur
+
+
+def validate_provenance(cfg: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """Return ``(section, problem)`` for every QC block lacking provenance."""
+    problems: List[Tuple[str, str]] = []
+    for section in ("qc1", "qc2", "qc3", "qc4", "qc5"):
+        block = cfg.get(section) or {}
+        prov = block.get("provenance")
+        if not isinstance(prov, dict):
+            problems.append((section, "no provenance block"))
+            continue
+        for field in ("source", "dataset", "date", "caveat"):
+            if not prov.get(field):
+                problems.append((section, f"provenance.{field} is empty"))
+    return problems
+
+
+def thread_budget(threads: int, per_job_threads: int) -> Tuple[int, int]:
+    """Split a total thread budget into ``(jobs, threads_per_job)``.
+
+    The point is that ``jobs * threads_per_job`` never exceeds ``threads``;
+    letting both layers take the full machine oversubscribes and is slower than
+    either layer alone.
+    """
+    if threads <= 0:
+        threads = auto_threads()
+    per_job_threads = max(1, per_job_threads)
+    jobs = max(1, threads // per_job_threads)
+    return jobs, max(1, threads // jobs)
+
+
+def auto_threads(cap: int = 40) -> int:
+    """``min(nproc, cap)`` — the cap matches the reference setup."""
+    try:
+        n = os.cpu_count() or 1
+    except NotImplementedError:                          # pragma: no cover
+        n = 1
+    return max(1, min(n, cap))

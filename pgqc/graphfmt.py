@@ -1,0 +1,324 @@
+"""Graph format detection and rGFA reference-path reconstruction.
+
+Detection reads the file itself rather than trusting the extension, because
+``.gfa`` covers three incompatible shapes (P-line GFA 1.0, W-line GFA 1.1 and
+rGFA) and a wrong guess silently disables whole modules.
+
+rGFA reconstruction (decision D3 = B)
+------------------------------------
+An rGFA has no path lines; each segment carries ``SN`` (stable sequence name),
+``SO`` (offset on it) and ``SR`` (rank; ``0`` = on the linear reference).
+The rank-0 segments grouped by ``SN`` and ordered by ``SO`` give the reference
+backbone — but an ``SO`` sort alone does not prove the segments form a real
+walk, so :func:`reconstruct_backbone` also requires that consecutive offsets are
+contiguous *and* that a link connects them.  A broken backbone is reported, not
+repaired.
+"""
+
+from __future__ import annotations
+
+import gzip
+import io
+import os
+from dataclasses import dataclass, field
+from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
+
+GFA10 = "gfa1.0"
+GFA11 = "gfa1.1"
+RGFA = "rgfa"
+GBZ = "gbz"
+ODGI = "odgi"
+UNKNOWN = "unknown"
+
+#: Extensions that decide the format without reading the file.
+_BINARY = {".gbz": GBZ, ".og": ODGI}
+_TEXT = {".gfa", ".rgfa"}
+
+_RGFA_TAGS = ("SN", "SO", "SR")
+
+
+def open_text(path: str) -> io.TextIOBase:
+    """Open plain or gzipped text with LF/CRLF tolerance."""
+    if path.endswith(".gz"):
+        return io.TextIOWrapper(gzip.open(path, "rb"), encoding="utf-8", newline="")
+    return open(path, "r", encoding="utf-8", newline="")
+
+
+def _ext_of(path: str) -> str:
+    name = path
+    if name.lower().endswith(".gz"):
+        name = name[: -len(".gz")]
+    return os.path.splitext(name)[1].lower()
+
+
+@dataclass
+class FormatInfo:
+    """What :func:`detect` learned about a graph file."""
+
+    path: str
+    format: str = UNKNOWN
+    size_bytes: int = 0
+    s_lines: int = 0
+    l_lines: int = 0
+    p_lines: int = 0
+    w_lines: int = 0
+    rgfa_tags: Dict[str, bool] = field(default_factory=dict)
+    header_version: Optional[str] = None
+    error: str = ""
+
+    @property
+    def has_paths(self) -> bool:
+        return self.p_lines > 0 or self.w_lines > 0
+
+    def to_dict(self) -> Dict:
+        return {
+            "path": self.path,
+            "format": self.format,
+            "size_bytes": self.size_bytes,
+            "s_lines": self.s_lines,
+            "l_lines": self.l_lines,
+            "p_lines": self.p_lines,
+            "w_lines": self.w_lines,
+            "has_paths": self.has_paths,
+            "rgfa_tags": self.rgfa_tags,
+            "header_version": self.header_version,
+            "error": self.error,
+        }
+
+
+def _tags_of(fields: List[str]) -> Dict[str, str]:
+    """Parse the optional tag fields of a GFA record into ``{tag: value}``."""
+    out: Dict[str, str] = {}
+    for f in fields:
+        if len(f) > 4 and f[2] == ":" and f[4] == ":":
+            out[f[:2]] = f[5:]
+    return out
+
+
+def detect(path: str, max_lines: int = 200_000) -> FormatInfo:
+    """Identify the graph format by inspecting the file.
+
+    ``max_lines`` bounds the work: the line-type census needs every S line to
+    conclude "no paths anywhere", so a P/W-less file is read to the end while a
+    file that already showed a P or W line stops early.
+    """
+    info = FormatInfo(path=path)
+    try:
+        info.size_bytes = os.path.getsize(path)
+    except OSError as exc:
+        info.error = str(exc)
+        return info
+
+    ext = _ext_of(path)
+    if ext in _BINARY:
+        info.format = _BINARY[ext]
+        return info
+    if ext not in _TEXT and ext != "":
+        info.format = UNKNOWN
+        info.error = f"unrecognised extension {ext!r}"
+        return info
+
+    try:
+        with open_text(path) as fh:
+            for i, line in enumerate(fh):
+                if i >= max_lines:
+                    break
+                if not line:
+                    continue
+                rec = line[0]
+                if rec == "S":
+                    info.s_lines += 1
+                    if not info.rgfa_tags:
+                        tags = _tags_of(line.rstrip("\n").split("\t")[3:])
+                        if tags:
+                            info.rgfa_tags = {t: (t in tags) for t in _RGFA_TAGS}
+                elif rec == "L":
+                    info.l_lines += 1
+                elif rec == "P":
+                    info.p_lines += 1
+                elif rec == "W":
+                    info.w_lines += 1
+                elif rec == "H" and info.header_version is None:
+                    for f in line.rstrip("\n").split("\t")[1:]:
+                        if f.startswith("VN:Z:"):
+                            info.header_version = f[5:]
+                if info.p_lines and info.w_lines:
+                    break
+    except (OSError, EOFError, UnicodeDecodeError) as exc:
+        info.error = str(exc)
+        return info
+
+    if info.s_lines == 0 and info.l_lines == 0:
+        info.format = UNKNOWN
+        info.error = "no S or L lines found"
+    elif info.p_lines or info.w_lines:
+        info.format = GFA11 if info.w_lines else GFA10
+    elif all(info.rgfa_tags.get(t) for t in _RGFA_TAGS):
+        info.format = RGFA
+    else:
+        info.format = UNKNOWN
+        info.error = ("S/L lines without P or W lines, and not rGFA "
+                      f"(missing tags: {[t for t in _RGFA_TAGS if not info.rgfa_tags.get(t)]})")
+    return info
+
+
+# ── rGFA backbone ───────────────────────────────────────────────────────────
+
+@dataclass
+class BackboneSegment:
+    """One rank-0 segment of the reference backbone."""
+
+    name: str
+    seq_len: int
+    sn: str
+    so: int
+    sr: int
+
+
+@dataclass
+class Backbone:
+    """Result of reconstructing the reference path from rGFA tags."""
+
+    ok: bool
+    paths: Dict[str, List[str]] = field(default_factory=dict)
+    lengths: Dict[str, int] = field(default_factory=dict)
+    n_segments: int = 0
+    breaks: List[Dict] = field(default_factory=list)
+    reason: str = ""
+
+    def to_dict(self) -> Dict:
+        return {
+            "ok": self.ok,
+            "reason": self.reason,
+            "stable_sequences": len(self.paths),
+            "n_segments": self.n_segments,
+            "lengths": self.lengths,
+            "breaks": self.breaks[:50],
+            "n_breaks": len(self.breaks),
+        }
+
+
+def _iter_rank0(path: str) -> Iterator[Tuple[BackboneSegment, Optional[Tuple[str, str, str, str]]]]:
+    """Yield rank-0 segments and rank-0 links from an rGFA.
+
+    Links are yielded as ``(from, from_orient, to, to_orient)`` with ``None``
+    as the segment when the record is a segment line.
+    """
+    with open_text(path) as fh:
+        for line in fh:
+            if not line or line[0] not in "SL":
+                continue
+            f = line.rstrip("\n").split("\t")
+            tags = _tags_of(f[3:] if f[0] == "S" else f[5:])
+            try:
+                sr = int(tags.get("SR", "-1"))
+            except ValueError:
+                sr = -1
+            if sr != 0:
+                continue
+            if f[0] == "S" and len(f) >= 3:
+                seq = f[2]
+                try:
+                    so = int(tags.get("SO", "-1"))
+                except ValueError:
+                    so = -1
+                yield BackboneSegment(f[1], len(seq), tags.get("SN", ""), so, sr), None
+            elif f[0] == "L" and len(f) >= 6:
+                yield None, (f[1], f[2], f[3], f[4])
+
+
+def reconstruct_backbone(path: str, require_links: bool = True) -> Backbone:
+    """Rebuild reference paths from the rank-0 segments of an rGFA.
+
+    Consecutive segments of one stable sequence are accepted only when
+
+    * ``SO[i+1] == SO[i] + len(seg[i])``  (no gap, no overlap), and
+    * a link exists between them, in the forward orientation
+      (unless ``require_links=False``).
+
+    Any violation is collected in ``breaks`` and makes ``ok`` False: a partially
+    reconstructable backbone is not a backbone, so no paths are produced.
+    """
+    segs: List[BackboneSegment] = []
+    links: Set[Tuple[str, str]] = set()
+    for seg, link in _iter_rank0(path):
+        if seg is not None:
+            segs.append(seg)
+        elif link is not None:
+            a, a_or, b, b_or = link
+            links.add((a, b))
+            if a_or == "-" and b_or == "-":          # reverse-complement edge
+                links.add((b, a))
+
+    bb = Backbone(ok=False, n_segments=len(segs))
+    if not segs:
+        bb.reason = "no rank-0 segments found (is this an rGFA with SR:i:0 tags?)"
+        return bb
+
+    by_sn: Dict[str, List[BackboneSegment]] = {}
+    for s in segs:
+        if not s.sn or s.so < 0:
+            bb.breaks.append({"segment": s.name, "problem": "missing SN or SO tag"})
+            continue
+        by_sn.setdefault(s.sn, []).append(s)
+
+    if not by_sn:
+        bb.reason = "rank-0 segments carry no SN/SO tags"
+        return bb
+
+    for sn, group in sorted(by_sn.items()):
+        group.sort(key=lambda s: s.so)
+        names: List[str] = []
+        for i, s in enumerate(group):
+            names.append(s.name)
+            if i + 1 >= len(group):
+                break
+            nxt = group[i + 1]
+            if nxt.so != s.so + s.seq_len:
+                bb.breaks.append({
+                    "stable_sequence": sn, "between": [s.name, nxt.name],
+                    "so": [s.so, nxt.so], "len": s.seq_len,
+                    "problem": "offset not contiguous",
+                })
+            elif require_links and (s.name, nxt.name) not in links:
+                bb.breaks.append({
+                    "stable_sequence": sn, "between": [s.name, nxt.name],
+                    "problem": "no link between consecutive segments",
+                })
+        bb.paths[sn] = names
+        bb.lengths[sn] = sum(s.seq_len for s in group)
+
+    bb.ok = not bb.breaks
+    if not bb.ok:
+        bb.reason = f"{len(bb.breaks)} break(s) in the rank-0 backbone"
+        bb.paths = {}
+        bb.lengths = {}
+    return bb
+
+
+def write_p_lines(out: io.TextIOBase, backbone: Backbone) -> int:
+    """Write the reconstructed backbone as P lines.  Returns the line count."""
+    n = 0
+    for sn, segs in backbone.paths.items():
+        steps = ",".join(f"{s}+" for s in segs)
+        out.write(f"P\t{sn}\t{steps}\t*\n")
+        n += 1
+    return n
+
+
+def convert_rgfa_to_gfa10(in_path: str, out_path: str) -> Backbone:
+    """Copy an rGFA, appending the reconstructed reference paths as P lines.
+
+    Segment and link records pass through unchanged and the header is kept
+    (an rGFA is already ``VN:Z:1.0``); only the P lines are new, so the result
+    is a GFA 1.0 that vg/odgi can index.
+    """
+    bb = reconstruct_backbone(in_path)
+    if not bb.ok:
+        return bb
+    with open_text(in_path) as fin, open(out_path, "w", encoding="utf-8", newline="\n") as fout:
+        for line in fin:
+            if line and line[0] in "HSL":
+                fout.write(line if line.endswith("\n") else line + "\n")
+        write_p_lines(fout, bb)
+    return bb

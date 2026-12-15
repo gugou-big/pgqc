@@ -1,0 +1,211 @@
+# pgqc reason codes — English
+#
+# One entry per reason code.  Both catalogues (en / zh) must define exactly the
+# same keys; tests/test_i18n.py enforces that, so a code can never be added to
+# one language only.
+#
+# Placeholders: {observed}, {threshold}, {sample}, {detail}
+
+meta:
+  language: en
+  name: English
+
+status:
+  PASS: Pass
+  WARN: Warning
+  FAIL: Fail
+  SKIPPED: Skipped
+  NA: Not applicable
+
+# ── validate ────────────────────────────────────────────────────────────────
+E_TAXID_MISMATCH:
+  title: Species name and TaxID disagree
+  detail: "The taxdump records '{detail}' for taxid {observed}, not the declared species name."
+  action: Check species.name and species.taxid against the NCBI taxonomy.
+
+E_TAXDUMP_MISSING:
+  title: Taxonomy database not available
+  detail: "The configured taxdump path could not be read: {detail}"
+  action: "Run 'pgqc db check taxdump' and set databases.taxdump."
+
+E_GRAPH_MISSING:
+  title: Graph file not found
+  detail: "graph.file points to {observed}, which does not exist or is empty."
+  action: Correct graph.file in the metadata.
+
+E_FORMAT_UNKNOWN:
+  title: Graph format could not be determined
+  detail: "{detail}"
+  action: "Declare graph.format explicitly, or supply a GFA with path lines."
+
+E_SAMPLE_MISSING_IN_GRAPH:
+  title: Declared sample is absent from the graph
+  detail: "{observed} sample(s) declared in the metadata have no path in the graph: {detail}"
+  action: Fix the sample list or the naming rule.
+
+E_SAMPLE_EXTRA_IN_GRAPH:
+  title: Graph contains undeclared samples
+  detail: "{observed} sample(s) in the graph are not declared in the metadata: {detail}"
+  action: Declare them, or confirm they should be excluded.
+
+E_HAPLOTYPE_COUNT_MISMATCH:
+  title: Haplotype count differs between metadata and graph
+  detail: "Sample {sample}: metadata declares {threshold}, the graph has {observed}."
+  action: Correct the haplotypes list or the naming rule.
+
+E_ASSEMBLY_MISSING:
+  title: Declared assembly file is missing
+  detail: "Sample {sample}: {detail}"
+  action: Provide the assembly FASTA or remove it from the metadata.
+
+E_NAMING_NO_MATCH:
+  title: Naming rule matches no path
+  detail: "The naming scheme {detail} parsed no path name in the graph."
+  action: "Check naming.scheme / naming.regex against the actual path names."
+
+W_ASSEMBLY_PATH_UNMATCHED:
+  title: Assembly contig could not be matched to a graph path
+  detail: "Sample {sample}: {detail}"
+  action: Confirm the assembly and the graph describe the same build.
+
+W_REFERENCE_LENGTH_MISMATCH:
+  title: Reference path length differs from the reference FASTA
+  detail: "The graph's reference path is {observed} bp, the FASTA records {threshold} bp."
+  action: Confirm the reference FASTA belongs to this graph.
+
+W_NO_PATHS_RGFA:
+  title: Graph has no path lines
+  detail: "The graph is an rGFA; reference paths must be reconstructed before path-based checks can run."
+  action: See the rGFA section of the documentation.
+
+W_RESOURCE_INSUFFICIENT:
+  title: Machine may be too small for this run
+  detail: "{detail}"
+  action: Use a larger machine or split the work.
+
+E_DB_MISSING:
+  title: Required database is not available
+  detail: "{detail}"
+  action: "Run 'pgqc db check' and configure the missing databases."
+
+# ── rGFA ────────────────────────────────────────────────────────────────────
+E_RGFA_BACKBONE_BROKEN:
+  title: rGFA reference backbone could not be reconstructed
+  detail: "{observed} break(s) in the rank-0 backbone: {detail}"
+  action: "Inspect the reported positions; an SO sort alone does not prove the segments form a walk."
+
+W_RGFA_PROBE_REFERENCE_ONLY:
+  title: Contamination probes cover the reference regions only
+  detail: "Non-reference segments of an rGFA carry no sample assignment, so probes were built from rank-0 segments alone."
+  action: "Supply assembly FASTAs and --rgfa-walks for sample-level coverage."
+
+NA_SINGLE_REFERENCE_PATH:
+  title: Only the reference path is available
+  detail: "This check needs sample paths; the graph provides the reference path only."
+  action: No action required; the check does not apply.
+
+# ── prepare ─────────────────────────────────────────────────────────────────
+E_HAPLOTYPE_TRUNCATED:
+  title: Extracted haplotype is suspiciously short
+  detail: "Sample {sample}: {observed} bp extracted, at least {threshold} bp expected."
+  action: The extraction stopped early; inspect the graph and the VCF.
+
+E_VCF_SAMPLE_MISMATCH:
+  title: VCF sample set differs from the metadata
+  detail: "The VCF has {observed} samples, the metadata declares {threshold}."
+  action: Rebuild the deconstruct VCF from this graph.
+
+# ── stats ───────────────────────────────────────────────────────────────────
+ISOLATED_NODES:
+  title: Isolated nodes
+  detail: "{observed} node(s) have no link and are not covered by any path."
+  action: Remove them or confirm they are intentional.
+
+LOOP_FRACTION:
+  title: High fraction of loops
+  detail: "{observed} of the nodes lie on a loop, the threshold is {threshold}."
+  action: Confirm the loops are real and not an assembly artefact.
+
+HUB_DEGREE:
+  title: Abnormally connected node
+  detail: "A node has degree {observed}, the threshold is {threshold}."
+  action: Inspect the node; a hub often indicates a collapsed repeat.
+
+E_PATH_LENGTH_MISMATCH:
+  title: Path length does not match the sum of its segments
+  detail: "{detail}"
+  action: The GFA is inconsistent; rebuild or repair it.
+
+# ── qc1 ─────────────────────────────────────────────────────────────────────
+SPECIES_MISMATCH:
+  title: Top genus differs from the declared species
+  detail: "Sample {sample}: sylph reports '{observed}', the declared genus is '{threshold}'."
+  action: Check the sample identity and the reference database.
+
+CONTAINMENT_LOW:
+  title: Containment against the external reference is low
+  detail: "Sample {sample}: containment {observed}, threshold {threshold}."
+  action: "The sample may be mislabelled or contain foreign sequence; see QC2."
+
+W_SMALL_SKETCH:
+  title: Sketch too small for a reliable verdict
+  detail: "Sample {sample}: {observed} hashes, {threshold} recommended."
+  action: Increase the sample length or lower prepare.sketch_scaled.
+
+# ── qc2 ─────────────────────────────────────────────────────────────────────
+CONTAM_CROSS_PHYLUM:
+  title: Foreign sequence at cross-phylum distance or beyond
+  detail: "{observed} bp of '{detail}' in sample {sample}."
+  action: Remove the interval or re-assemble the sample.
+
+W_LOW_SENSITIVITY_MODE:
+  title: Contamination screening ran in the low-sensitivity fallback mode
+  detail: "No reference path was available, so whole-haplotype sequences were screened instead of probes."
+  action: Short insertions may be missed; supply a reference path to use probe mode.
+
+E_MERGE_MODE_REQUIRES_NO_REFERENCE:
+  title: Merge mode is not allowed when a reference path exists
+  detail: "The graph has reference path '{observed}', so probe mode must be used."
+  action: "Drop --mode merge."
+
+NA_RANK_NOT_CALIBRATED:
+  title: Threshold for this taxonomic rank is not calibrated
+  detail: "The calibration set contained no positive samples for rank '{observed}'."
+  action: No verdict is made for this rank.
+
+# ── qc3 ─────────────────────────────────────────────────────────────────────
+E_LENGTH_RATIO:
+  title: Graph and assembly lengths differ by more than the allowed ratio
+  detail: "Sample {sample}: graph {observed} bp, assembly {threshold} bp."
+  action: Confirm the assembly belongs to this haplotype.
+
+GRAPH_ASM_DIVERGENT:
+  title: Graph and assembly sequences diverge
+  detail: "Sample {sample}: containment {observed}, threshold {threshold}."
+  action: Inspect the reported mismatch intervals.
+
+NA_NO_ASSEMBLY:
+  title: No assembly declared
+  detail: "QC3 compares the graph against linear assemblies; none were provided."
+  action: Add assembly entries to the metadata to enable this check.
+
+NA_NO_GRAPH_PATHS:
+  title: Graph has no usable paths
+  detail: "QC3 needs graph paths for the sample; none could be resolved."
+  action: See the rGFA section of the documentation.
+
+# ── qc4 / qc5 ───────────────────────────────────────────────────────────────
+E_GENOME_SIZE:
+  title: Genome size outside the accepted range
+  detail: "Sample {sample}: {observed} bp, accepted range {threshold}."
+  action: Check for contamination, mis-assembly or a ploidy error.
+
+E_SHORT_SEQUENCE:
+  title: Abnormally short sequence
+  detail: "Sample {sample}: {observed} bp, threshold {threshold} bp."
+  action: Confirm the sequence is real and not a fragment.
+
+NA_GENOME_SIZE_DB:
+  title: No genome size record for this taxon
+  detail: "The genome size database has no entry for taxid {observed}."
+  action: Supply the entry or skip QC4.

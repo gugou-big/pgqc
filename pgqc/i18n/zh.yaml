@@ -1,0 +1,210 @@
+# pgqc 原因码 — 中文
+#
+# 每个原因码一条记录。两个语种目录（en / zh）必须定义完全相同的键，
+# tests/test_i18n.py 会强制校验，避免出现只有一种语言有解释的码。
+#
+# 占位符：{observed}、{threshold}、{sample}、{detail}
+
+meta:
+  language: zh
+  name: 中文
+
+status:
+  PASS: 通过
+  WARN: 警告
+  FAIL: 不通过
+  SKIPPED: 已跳过
+  NA: 不适用
+
+# ── validate ────────────────────────────────────────────────────────────────
+E_TAXID_MISMATCH:
+  title: 物种名与 TaxID 不一致
+  detail: "taxdump 中 TaxID {observed} 对应的是 '{detail}'，与声明的物种名不符。"
+  action: 请按 NCBI 分类核对 species.name 与 species.taxid。
+
+E_TAXDUMP_MISSING:
+  title: 分类数据库不可用
+  detail: "配置的 taxdump 路径无法读取：{detail}"
+  action: "运行 'pgqc db check taxdump' 并设置 databases.taxdump。"
+
+E_GRAPH_MISSING:
+  title: 图文件不存在
+  detail: "graph.file 指向 {observed}，该文件不存在或为空。"
+  action: 请修正元数据中的 graph.file。
+
+E_FORMAT_UNKNOWN:
+  title: 无法判定图格式
+  detail: "{detail}"
+  action: "请显式声明 graph.format，或提供带路径行的 GFA。"
+
+E_SAMPLE_MISSING_IN_GRAPH:
+  title: 声明的样本在图中不存在
+  detail: "元数据声明的 {observed} 个样本在图中没有对应路径：{detail}"
+  action: 请修正样本清单或命名规则。
+
+E_SAMPLE_EXTRA_IN_GRAPH:
+  title: 图中存在未声明的样本
+  detail: "图中有 {observed} 个样本未在元数据中声明：{detail}"
+  action: 请补充声明，或确认这些样本应被排除。
+
+E_HAPLOTYPE_COUNT_MISMATCH:
+  title: 单倍体数与元数据不一致
+  detail: "样本 {sample}：元数据声明 {threshold} 个，图中为 {observed} 个。"
+  action: 请修正 haplotypes 列表或命名规则。
+
+E_ASSEMBLY_MISSING:
+  title: 声明的组装文件缺失
+  detail: "样本 {sample}：{detail}"
+  action: 请提供组装 FASTA，或从元数据中删除该条目。
+
+E_NAMING_NO_MATCH:
+  title: 命名规则未匹配到任何路径
+  detail: "命名方案 {detail} 未能解析图中的任何路径名。"
+  action: "请对照图中实际路径名检查 naming.scheme / naming.regex。"
+
+W_ASSEMBLY_PATH_UNMATCHED:
+  title: 组装 contig 无法与图中路径对应
+  detail: "样本 {sample}：{detail}"
+  action: 请确认组装与图来自同一次构建。
+
+W_REFERENCE_LENGTH_MISMATCH:
+  title: 参考路径长度与参考 FASTA 不符
+  detail: "图中参考路径为 {observed} bp，FASTA 记录为 {threshold} bp。"
+  action: 请确认该参考 FASTA 属于本图。
+
+W_NO_PATHS_RGFA:
+  title: 图中没有路径行
+  detail: "该图为 rGFA，需要先重建参考路径，基于路径的质控才能运行。"
+  action: 参见文档中关于 rGFA 的章节。
+
+W_RESOURCE_INSUFFICIENT:
+  title: 当前机器可能不足以完成本次运行
+  detail: "{detail}"
+  action: 请更换更大的机器，或拆分任务。
+
+E_DB_MISSING:
+  title: 必需的数据库不可用
+  detail: "{detail}"
+  action: "运行 'pgqc db check' 并配置缺失的数据库。"
+
+# ── rGFA ────────────────────────────────────────────────────────────────────
+E_RGFA_BACKBONE_BROKEN:
+  title: 无法重建 rGFA 参考路径
+  detail: "rank 0 主干存在 {observed} 处断裂：{detail}"
+  action: "请检查报告给出的位置；仅按 SO 排序不能证明这些节点构成一条真实游走。"
+
+W_RGFA_PROBE_REFERENCE_ONLY:
+  title: 污染 probe 仅覆盖参考区域
+  detail: "rGFA 的非参考节点没有样本归属信息，因此 probe 仅由 rank 0 节点构建。"
+  action: "如需样本级覆盖，请提供组装 FASTA 并使用 --rgfa-walks。"
+
+NA_SINGLE_REFERENCE_PATH:
+  title: 仅有参考路径可用
+  detail: "本项检查需要样本路径，而图中只有参考路径。"
+  action: 无需处理；本项检查不适用。
+
+# ── prepare ─────────────────────────────────────────────────────────────────
+E_HAPLOTYPE_TRUNCATED:
+  title: 提取出的单倍体长度异常偏短
+  detail: "样本 {sample}：提取到 {observed} bp，期望不少于 {threshold} bp。"
+  action: 提取过程提前终止，请检查图与 VCF。
+
+E_VCF_SAMPLE_MISMATCH:
+  title: VCF 样本集合与元数据不一致
+  detail: "VCF 含 {observed} 个样本，元数据声明 {threshold} 个。"
+  action: 请基于本图重新生成 deconstruct VCF。
+
+# ── stats ───────────────────────────────────────────────────────────────────
+ISOLATED_NODES:
+  title: 孤立节点
+  detail: "{observed} 个节点既无连接也未被任何路径覆盖。"
+  action: 请删除这些节点，或确认其为有意保留。
+
+LOOP_FRACTION:
+  title: 环（loop）占比偏高
+  detail: "{observed} 的节点位于环上，阈值为 {threshold}。"
+  action: 请确认这些环是真实结构而非组装伪影。
+
+HUB_DEGREE:
+  title: 存在连接度异常高的节点
+  detail: "某节点度为 {observed}，阈值为 {threshold}。"
+  action: 请检查该节点；高度数节点常提示重复序列被折叠。
+
+E_PATH_LENGTH_MISMATCH:
+  title: 路径长度与其节点累加长度不符
+  detail: "{detail}"
+  action: GFA 内容不一致，请重建或修复。
+
+# ── qc1 ─────────────────────────────────────────────────────────────────────
+SPECIES_MISMATCH:
+  title: 归属属与声明物种不一致
+  detail: "样本 {sample}：sylph 报告 '{observed}'，声明的属为 '{threshold}'。"
+  action: 请核查样本身份与参考数据库。
+
+CONTAINMENT_LOW:
+  title: 对外部参考的包含度偏低
+  detail: "样本 {sample}：包含度 {observed}，阈值 {threshold}。"
+  action: "该样本可能误标或含外源序列，请参见 QC2。"
+
+W_SMALL_SKETCH:
+  title: sketch 规模过小，结论不可靠
+  detail: "样本 {sample}：{observed} 个 hash，建议不少于 {threshold} 个。"
+  action: 请增加样本长度，或降低 prepare.sketch_scaled。
+
+# ── qc2 ─────────────────────────────────────────────────────────────────────
+CONTAM_CROSS_PHYLUM:
+  title: 检出跨门及以上距离的外源序列
+  detail: "样本 {sample} 中有 {observed} bp 的 '{detail}'。"
+  action: 请移除该区间或重新组装该样本。
+
+W_LOW_SENSITIVITY_MODE:
+  title: 污染筛查以低灵敏度回退模式运行
+  detail: "图中没有可用参考路径，因此直接筛查整条单倍体序列而非 probe。"
+  action: 短插入可能被漏检；提供参考路径即可使用 probe 模式。
+
+E_MERGE_MODE_REQUIRES_NO_REFERENCE:
+  title: 存在参考路径时不允许使用 merge 模式
+  detail: "图中存在参考路径 '{observed}'，必须使用 probe 模式。"
+  action: "请去掉 --mode merge。"
+
+NA_RANK_NOT_CALIBRATED:
+  title: 该分类档位没有标定阈值
+  detail: "标定集中该档位 '{observed}' 没有阳性样本。"
+  action: 本档位不作判定。
+
+# ── qc3 ─────────────────────────────────────────────────────────────────────
+E_LENGTH_RATIO:
+  title: 图与组装的长度比超出允许范围
+  detail: "样本 {sample}：图 {observed} bp，组装 {threshold} bp。"
+  action: 请确认该组装属于此单倍体。
+
+GRAPH_ASM_DIVERGENT:
+  title: 图与组装序列存在差异
+  detail: "样本 {sample}：包含度 {observed}，阈值 {threshold}。"
+  action: 请检查报告给出的差异区间。
+
+NA_NO_ASSEMBLY:
+  title: 未声明组装
+  detail: "QC3 用于比较图与线性组装，本次未提供组装。"
+  action: 在元数据中补充 assembly 条目即可启用本项检查。
+
+NA_NO_GRAPH_PATHS:
+  title: 图中没有可用路径
+  detail: "QC3 需要该样本在图中的路径，但无法解析到。"
+  action: 参见文档中关于 rGFA 的章节。
+
+# ── qc4 / qc5 ───────────────────────────────────────────────────────────────
+E_GENOME_SIZE:
+  title: 基因组大小超出可接受范围
+  detail: "样本 {sample}：{observed} bp，可接受范围 {threshold}。"
+  action: 请排查污染、错误组装或倍性错误。
+
+E_SHORT_SEQUENCE:
+  title: 异常短序列
+  detail: "样本 {sample}：{observed} bp，阈值 {threshold} bp。"
+  action: 请确认该序列真实存在而非碎片。
+
+NA_GENOME_SIZE_DB:
+  title: 数据库中没有该分类单元的大小记录
+  detail: "基因组大小数据库中没有 TaxID {observed} 的记录。"
+  action: 请补充该记录，或跳过 QC4。
