@@ -1,5 +1,7 @@
 """Tests for metadata parsing and structural validation."""
 
+import os
+
 import pytest
 import yaml
 
@@ -205,6 +207,51 @@ def test_paths_resolve_against_the_metadata_directory(tmp_path):
 def test_absolute_paths_are_left_alone(tmp_path):
     md = load(_write(tmp_path, MINIMAL))
     assert md.resolve("C:/abs/graph.gfa") == "C:/abs/graph.gfa"
+
+
+#: (path, is-absolute) -- the answer must not depend on the host platform.
+#: ``os.path.isabs`` answers only for the platform it runs on, and the two
+#: disagree in both directions: POSIX calls ``C:/abs`` relative, and since
+#: Python 3.13 ``ntpath.isabs("/abs")`` is False too.  These cases are therefore
+#: checked against the helper directly so they are verified on Windows as well.
+_ABSOLUTE_CASES = [
+    ("C:/abs/graph.gfa", True),
+    ("C:\\abs\\graph.gfa", True),
+    ("d:/x/y.gfa", True),
+    ("/abs/graph.gfa", True),
+    ("//server/share/graph.gfa", True),
+    ("\\\\server\\share\\graph.gfa", True),
+    ("sub/graph.gfa", False),
+    ("graph.gfa", False),
+    ("./x.gfa", False),
+    ("a:b.gfa", False),          # colon not in the drive position
+    ("C:", False),               # bare drive letter, no separator
+    ("1:/x.gfa", False),         # digit before the colon
+]
+
+
+@pytest.mark.parametrize("path,expected", _ABSOLUTE_CASES)
+def test_absolute_detection_is_platform_independent(path, expected):
+    from pgqc.metadata import _is_absolute_any_platform
+    assert _is_absolute_any_platform(path) is expected, path
+
+
+def test_resolve_leaves_every_absolute_form_alone(tmp_path):
+    md = load(_write(tmp_path, MINIMAL))
+    for path, expected in _ABSOLUTE_CASES:
+        if expected:
+            assert md.resolve(path) == path, path
+
+
+def test_relative_paths_still_resolve(tmp_path):
+    md = load(_write(tmp_path, MINIMAL))
+    base = os.path.dirname(os.path.abspath(md.path))
+    for path, expected in _ABSOLUTE_CASES:
+        if expected:
+            continue
+        resolved = md.resolve(path)
+        # normpath uses the host separator, so compare through normpath too
+        assert resolved == os.path.normpath(os.path.join(base, path)), path
 
 
 def test_assembly_paths_are_resolved(tmp_path):

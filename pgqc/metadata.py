@@ -29,6 +29,36 @@ class MetadataError(ValueError):
     """The metadata file is missing a required field or is malformed."""
 
 
+#: ``C:`` / ``C:/`` / ``C:\`` — a Windows drive prefix.
+_DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def _is_absolute_any_platform(p: str) -> bool:
+    """True for a path that is absolute on *either* POSIX or Windows.
+
+    ``os.path.isabs`` answers only for the platform it runs on, and the two
+    disagree: on POSIX ``C:/abs/graph.gfa`` is relative, and since Python 3.13
+    ``ntpath.isabs("/abs/graph.gfa")`` is False as well (a single leading slash is
+    drive-relative, not absolute).  A metadata file written on Windows is
+    routinely read on a cluster and vice versa, so either answer alone silently
+    joins the path onto the metadata directory and produces a path that exists
+    nowhere -- reported much later as "graph file missing" instead of as a path
+    problem.
+
+    The rule is therefore spelled out rather than delegated, so the answer does
+    not depend on the host:
+
+    * leading ``/``            POSIX absolute (and Windows drive-relative)
+    * ``X:\\`` / ``X:/``        Windows drive-absolute
+    * leading ``\\\\``          UNC share
+    """
+    if not p:
+        return False
+    if p[0] in "/\\":
+        return True
+    return bool(_DRIVE.match(p))
+
+
 @dataclass
 class Sample:
     name: str
@@ -80,10 +110,17 @@ class Metadata:
         return any(s.has_assembly for s in self.samples)
 
     def resolve(self, p: Optional[str]) -> Optional[str]:
-        """Resolve ``p`` against the directory holding the metadata file."""
+        """Resolve ``p`` against the directory holding the metadata file.
+
+        Absolute paths are returned unchanged, including a Windows drive path such
+        as ``C:/abs/graph.gfa`` read on Linux: ``os.path.isabs`` says False there,
+        so without the explicit check the path would be silently joined onto the
+        metadata directory and every later existence test would look in the wrong
+        place.  A UNC path (``\\\\server\\share``) is treated the same way.
+        """
         if not p:
             return None
-        if os.path.isabs(p):
+        if _is_absolute_any_platform(p):
             return p
         return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(self.path)), p))
 
