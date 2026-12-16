@@ -54,8 +54,8 @@ thread budget, distributed internally so jobs never oversubscribe), `--config`,
 
 ## Status
 
-**Stage 1 (skeleton) and stage 2 (`validate`) are implemented and tested.** What
-exists today:
+**Stages 1–3 are implemented: the skeleton, `validate`, `prepare` and `stats`.**
+What exists today:
 
 | Component | State |
 | :--- | :--- |
@@ -72,12 +72,26 @@ exists today:
 | `pgqc paths` | graph path enumeration for GFA text and GBZ; reference-path candidates; path lengths in bp |
 | `pgqc taxonomy` | NCBI taxdump loading, lineage and taxonomic distance between two taxids |
 | `pgqc fasta` | contig names and lengths from a `.fai` index or by streaming headers |
-| `pgqc validate` | **the first implemented QC command**: species/taxid, graph format, path and naming rules, sample and haplotype agreement, reference path length against the reference FASTA, assemblies, the databases this run will actually read, and a resource estimate |
-| `pgqc cli` | every command parses, resolves its inputs and reports a plan (`--dry-run`); modules other than `validate` are not wired yet |
+| `pgqc gfastats` | one streaming pass over GFA text for structure and topology |
+| `pgqc validate` | species/taxid, graph format, path and naming rules, sample and haplotype agreement, reference path length against the reference FASTA, assemblies, the databases this run will actually read, and a resource estimate |
+| `pgqc stats` | GFA well-formedness (malformed records, links to unknown segments, unknown sequence lengths, mixed `P`/`W`, duplicate segments, star sequences) and the topological hard checks (isolated nodes, self-loop fraction, hub degree, no variation) — thresholds configurable |
+| `pgqc prepare` | P-line GFA, GBZ, ODGI, snarls + deconstruct VCF with an explicit reference prefix, the path table, and per-haplotype extraction that is **verified against the path table before anything consumes it**, then sketched. Writes a manifest of every product and every verification |
+| `pgqc cli` | every command parses, resolves its inputs and reports a plan (`--dry-run`) |
 
-302 unit tests pass. The remaining QC modules (stages 3–5: `prepare`, `stats`,
-`qc1`–`qc5`, `report`) are **not implemented yet** — a module without an
-implementation returns exit code 4 (`SKIPPED`) and says so in the log.
+374 unit tests pass.
+
+**What has and has not been run.** `validate` and `stats` are pure Python over
+GFA text and were exercised end to end, including on malformed graphs. `prepare`
+drives `vg`, `odgi`, `bgzip`, `tabix` and `sourmash`: its tool-free parts were
+run, and where a tool is absent the step reports `SKIPPED` with the reason
+instead of failing quietly. The tool invocations themselves follow the research
+script that was validated on real data, but **the GBZ path (no `vg` on the build
+machine), ODGI detection, and behaviour on a real HPRC graph have not been
+executed yet** — that needs a machine with the tools and a real graph.
+
+The remaining QC modules (stages 4–6: `qc1`–`qc5`, `report`, docs) are **not
+implemented yet** — a module without an implementation returns exit code 4
+(`SKIPPED`) and says so in the log.
 
 The audit of the existing research code and the packaging design are in
 [`docs/design/`](docs/design/):

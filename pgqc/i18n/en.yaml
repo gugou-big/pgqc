@@ -132,29 +132,94 @@ NA_SINGLE_REFERENCE_PATH:
 # ── prepare ─────────────────────────────────────────────────────────────────
 E_HAPLOTYPE_TRUNCATED:
   title: Extracted haplotype is suspiciously short
-  detail: "Sample {sample}: {observed} bp extracted, at least {threshold} bp expected."
+  detail: "{detail}"
   action: The extraction stopped early; inspect the graph and the VCF.
+
+E_HAPLOTYPE_LENGTH_MISMATCH:
+  title: Extracted haplotype does not match the path table
+  detail: "{detail}"
+  action: "The name list and the extraction disagree; the file was kept as *.mismatch and not sketched."
 
 E_VCF_SAMPLE_MISMATCH:
   title: VCF sample set differs from the metadata
-  detail: "The VCF has {observed} samples, the metadata declares {threshold}."
+  detail: "{detail}"
   action: Rebuild the deconstruct VCF from this graph.
+
+E_TOOL_FAILED:
+  title: An external tool produced no usable output
+  detail: "{detail}"
+  action: "Read logs/<step>.cmd.log for the tool's own message; the declared outputs were deleted so nothing downstream can pick up a partial file."
 
 # ── stats ───────────────────────────────────────────────────────────────────
 ISOLATED_NODES:
   title: Isolated nodes
-  detail: "{observed} node(s) have no link and are not covered by any path."
+  detail: "{detail}"
   action: Remove them or confirm they are intentional.
 
 LOOP_FRACTION:
-  title: High fraction of loops
-  detail: "{observed} of the nodes lie on a loop, the threshold is {threshold}."
+  title: High fraction of self-loop edges
+  detail: "{detail}"
   action: Confirm the loops are real and not an assembly artefact.
 
 HUB_DEGREE:
   title: Abnormally connected node
-  detail: "A node has degree {observed}, the threshold is {threshold}."
+  detail: "{detail}"
   action: Inspect the node; a hub often indicates a collapsed repeat.
+
+W_NO_VARIATION:
+  title: Graph has no variation
+  detail: "{detail}"
+  action: Confirm this graph is meant to hold more than one path.
+
+E_GFA_MALFORMED:
+  title: Malformed GFA record
+  detail: "{detail}"
+  action: "Repair or rebuild the graph; every later number depends on well-formed records."
+
+E_GFA_DUPLICATE_SEGMENT:
+  title: Segment id defined more than once
+  detail: "{detail}"
+  action: "Remove the duplicate S lines; a repeated id makes every reference to it ambiguous."
+
+E_GFA_BAD_ORIENTATION:
+  title: Link orientation is not + or -
+  detail: "{detail}"
+  action: "Fix the L lines; GFA allows only + and -."
+
+E_GFA_UNKNOWN_SEGMENT:
+  title: Link references a segment that is not defined
+  detail: "{detail}"
+  action: "Add the missing S lines or remove the links; the graph is inconsistent."
+
+W_GFA_SEQUENCE_STAR:
+  title: Segment sequence is '*'
+  detail: "{detail}"
+  action: "Legal when LN:i: gives the length; otherwise the segment's size is unknown."
+
+W_GFA_UNKNOWN_LENGTH:
+  title: Segment length is unknown
+  detail: "{detail}"
+  action: "Add an LN:i: tag or the sequence; these segments are excluded from the total and the N50."
+
+W_GFA_PARALLEL_EDGE:
+  title: Edge repeats an existing one
+  detail: "{detail}"
+  action: "Usually a duplicated record; rGFA forbids parallel edges outright."
+
+W_GFA_MIXED_P_AND_W:
+  title: Graph mixes P and W lines
+  detail: "{detail}"
+  action: "Use one path representation so downstream tools agree on path identity."
+
+NA_BINARY_GRAPH_NOT_CONVERTED:
+  title: Binary graph is not scanned directly
+  detail: "{observed} graphs must be converted to GFA text before statistics can be computed."
+  action: "Convert the graph to GFA text, or run pgqc prepare first."
+
+NA_PATH_LENGTH_UNAVAILABLE:
+  title: Path lengths could not be computed
+  detail: "Computing path lengths failed ({observed})."
+  action: "Check that the graph file is readable GFA text."
 
 E_PATH_LENGTH_MISMATCH:
   title: Path length does not match the sum of its segments

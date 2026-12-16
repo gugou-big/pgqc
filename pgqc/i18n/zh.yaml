@@ -131,29 +131,94 @@ NA_SINGLE_REFERENCE_PATH:
 # ── prepare ─────────────────────────────────────────────────────────────────
 E_HAPLOTYPE_TRUNCATED:
   title: 提取出的单倍体长度异常偏短
-  detail: "样本 {sample}：提取到 {observed} bp，期望不少于 {threshold} bp。"
+  detail: "{detail}"
   action: 提取过程提前终止，请检查图与 VCF。
+
+E_HAPLOTYPE_LENGTH_MISMATCH:
+  title: 提取出的单倍体与路径表不符
+  detail: "{detail}"
+  action: "路径名列表与提取结果不一致；该文件已保留为 *.mismatch 且未建 sketch。"
 
 E_VCF_SAMPLE_MISMATCH:
   title: VCF 样本集合与元数据不一致
-  detail: "VCF 含 {observed} 个样本，元数据声明 {threshold} 个。"
+  detail: "{detail}"
   action: 请基于本图重新生成 deconstruct VCF。
+
+E_TOOL_FAILED:
+  title: 外部工具未产出可用结果
+  detail: "{detail}"
+  action: "请查看 logs/<步骤>.cmd.log 中工具自身的报错；已声明的输出文件已被删除，下游不会读到残缺文件。"
 
 # ── stats ───────────────────────────────────────────────────────────────────
 ISOLATED_NODES:
   title: 孤立节点
-  detail: "{observed} 个节点既无连接也未被任何路径覆盖。"
+  detail: "{detail}"
   action: 请删除这些节点，或确认其为有意保留。
 
 LOOP_FRACTION:
-  title: 环（loop）占比偏高
-  detail: "{observed} 的节点位于环上，阈值为 {threshold}。"
+  title: 自环边占比偏高
+  detail: "{detail}"
   action: 请确认这些环是真实结构而非组装伪影。
 
 HUB_DEGREE:
   title: 存在连接度异常高的节点
-  detail: "某节点度为 {observed}，阈值为 {threshold}。"
+  detail: "{detail}"
   action: 请检查该节点；高度数节点常提示重复序列被折叠。
+
+W_NO_VARIATION:
+  title: 图中无变异
+  detail: "{detail}"
+  action: 请确认该图本应包含多于一条路径。
+
+E_GFA_MALFORMED:
+  title: GFA 记录格式错误
+  detail: "{detail}"
+  action: "请修复或重建该图；后续所有数值都依赖格式正确的记录。"
+
+E_GFA_DUPLICATE_SEGMENT:
+  title: 节点 id 被重复定义
+  detail: "{detail}"
+  action: "请删除重复的 S 行；id 重复会使所有引用产生歧义。"
+
+E_GFA_BAD_ORIENTATION:
+  title: 连接方向不是 + 或 -
+  detail: "{detail}"
+  action: "请修正 L 行；GFA 只允许 + 和 -。"
+
+E_GFA_UNKNOWN_SEGMENT:
+  title: 连接引用了未定义的节点
+  detail: "{detail}"
+  action: "请补上缺失的 S 行或删除这些连接；该图不一致。"
+
+W_GFA_SEQUENCE_STAR:
+  title: 节点序列为 '*'
+  detail: "{detail}"
+  action: "有 LN:i: 给出长度时合法；否则该节点大小未知。"
+
+W_GFA_UNKNOWN_LENGTH:
+  title: 节点长度未知
+  detail: "{detail}"
+  action: "请补上 LN:i: 标签或序列；这些节点不计入总长与 N50。"
+
+W_GFA_PARALLEL_EDGE:
+  title: 连接与已有连接重复
+  detail: "{detail}"
+  action: "通常是记录重复；rGFA 明确禁止平行边。"
+
+W_GFA_MIXED_P_AND_W:
+  title: 图中混用 P 行与 W 行
+  detail: "{detail}"
+  action: "请统一路径表示方式，使下游工具对路径身份达成一致。"
+
+NA_BINARY_GRAPH_NOT_CONVERTED:
+  title: 二进制图不直接扫描
+  detail: "{observed} 格式的图需先转为 GFA 文本才能统计。"
+  action: "请将图转为 GFA 文本，或先运行 pgqc prepare。"
+
+NA_PATH_LENGTH_UNAVAILABLE:
+  title: 无法计算路径长度
+  detail: "计算路径长度失败（{observed}）。"
+  action: "请确认图文件是可读的 GFA 文本。"
 
 E_PATH_LENGTH_MISMATCH:
   title: 路径长度与其节点累加长度不符

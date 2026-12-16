@@ -15,11 +15,15 @@ from __future__ import annotations
 from typing import Callable, Dict
 
 from ..status import ModuleResult
+from . import prepare as _prepare
+from . import stats as _stats
 from . import validate as _validate
 
 #: module name -> implementation
 registry: Dict[str, Callable[..., ModuleResult]] = {
     "validate": _validate.run,
+    "prepare": _prepare.run,
+    "stats": _stats.run,
 }
 
 __all__ = ["registry", "ModuleResult"]
