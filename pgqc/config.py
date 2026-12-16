@@ -58,11 +58,18 @@ DEFAULTS: Dict[str, Any] = {
     },
     "qc1": {
         "rank_level": "genus",
-        "top_k": 2,
+        "top_k": 5,
         "pass_threshold": 0.95,
         "warn_threshold": 0.80,
         "scaled": 30000,
-        "min_sketch_size": 100_000,
+        # 2,000 hashes at scaled=30000 is a 60 Mb sample and gives the containment estimate at
+        # the 0.95 decision boundary a 95% CI half-width of 0.0096 -- below the 0.01 that keeps
+        # a 5% contaminant (0.95) separable from a clean sample (1.00).  n = 1.96^2*p*(1-p)/h^2
+        # with p=0.95, h=0.01.  The previous 100,000 corresponded to a 3 Gb genome and could
+        # never be met by a QC1 sample, so the warning fired on every sample and carried no
+        # information.  2,000 is met by a 100 Mb sample (about 3,040 hashes) but not by a
+        # 10 Mb one (about 300), which is the intended distinction.
+        "min_sketch_size": 2_000,
         "skip_taxids": [],
         "provenance": {
             "source": "documentation/docs/12-QC-v2设计方案.md §12.3",
