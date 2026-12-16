@@ -267,6 +267,41 @@ W_SMALL_SKETCH:
   detail: "Sample {sample}: {observed} hashes, {threshold} recommended."
   action: Increase the sample length or lower prepare.sketch_scaled.
 
+W_CONTAINMENT_BORDERLINE:
+  title: Containment is below the pass threshold but above the fail threshold
+  detail: "Sample {sample}: containment {observed}, pass threshold {threshold}."
+  action: "Borderline: treat as suspicious and read the species assignment."
+
+NA_NO_EXTERNAL_REFERENCE:
+  title: No external reference for the containment check
+  detail: "Containment needs a linear assembly of the declared species; qc1.reference_fasta is not set."
+  action: "Point qc1.reference_fasta at such an assembly. Not the graph: containment of a sample in the pangenome that contains it is circular."
+
+E_REFERENCE_PATH_MISMATCH:
+  title: The graph's reference path differs from the reference FASTA
+  detail: "{detail}"
+  action: "The graph was not built from this reference, or the path was handled incorrectly; check the build and the FASTA."
+
+W_VARIANT_SCORE_HIGH:
+  title: Variant divergence from the reference is above the threshold
+  detail: "Sample {sample}: normalized score {observed}, threshold {threshold}."
+  action: "A high score can mean contamination or a legitimately divergent sample; confirm with containment and QC2."
+
+W_SYLPH_FAILED:
+  title: sylph profiling failed for one sample and database
+  detail: "{detail}"
+  action: "Read logs/sylph_profile_<sample>_<db>.cmd.log; the other databases' results are still used."
+
+NA_NO_TAXONOMY:
+  title: No taxonomy file, so no genus can be reported
+  detail: "{detail}"
+  action: "Set qc1.taxonomy_gtdb / qc1.taxonomy_euk (GTDB: genome<TAB>lineage; RefSeq: taxonomy.tsv)."
+
+NA_GENUS_NOT_IN_DB:
+  title: No genus could be assigned to the foreign sequence
+  detail: "{detail}"
+  action: "The databases may not contain this taxon, or every hit was below the ANI threshold. This is not a species mismatch."
+
 # ── qc2 ─────────────────────────────────────────────────────────────────────
 CONTAM_CROSS_PHYLUM:
   title: Foreign sequence at cross-phylum distance or beyond

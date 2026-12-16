@@ -71,6 +71,27 @@ DEFAULTS: Dict[str, Any] = {
         # 10 Mb one (about 300), which is the intended distinction.
         "min_sketch_size": 2_000,
         "skip_taxids": [],
+        # External assembly(s) of the DECLARED species, used as the containment
+        # reference.  Never the graph: containment of a sample in the pangenome
+        # that contains it is circular and always ~1.0.  Space-separated for
+        # several assemblies, whose hashes are merged into one reference set.
+        # Empty means the containment check reports NA, not a pass.
+        "reference_fasta": "",
+        # Taxonomy files that turn sylph genomes into genus/species names.
+        # Without them the identification cannot be reported at all.
+        "taxonomy_gtdb": "",
+        "taxonomy_euk": "",
+        "taxonomy_viral": "",
+        # sylph hit filter and roll-up.
+        "min_ani": 90.0,
+        "exclude_domain": "Archaea",
+        # false (default) drops GTDB placeholder genera from the ranking and
+        # counts them in n_placeholder; true ranks them (script's
+        # --keep-uncultured).
+        "keep_uncultured": False,
+        # Indicator 2 (variant score) and indicator 1 (reference path) settings.
+        "vcf_score_warning_threshold": 0.05,
+        "ref_check_tolerance_percent": 0.0,
         "provenance": {
             "source": "documentation/docs/12-QC-v2设计方案.md §12.3",
             "dataset": "HPRC Minigraph-Cactus, human chr10",

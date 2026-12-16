@@ -266,6 +266,41 @@ W_SMALL_SKETCH:
   detail: "样本 {sample}：{observed} 个 hash，建议不少于 {threshold} 个。"
   action: 请增加样本长度，或降低 prepare.sketch_scaled。
 
+W_CONTAINMENT_BORDERLINE:
+  title: 包含度低于通过阈值但高于不通过阈值
+  detail: "样本 {sample}：包含度 {observed}，通过阈值 {threshold}。"
+  action: 处于边界，请按可疑处理，并结合物种鉴定结果判断。
+
+NA_NO_EXTERNAL_REFERENCE:
+  title: 缺少包含度检查所需的外部参考
+  detail: 包含度需要声明物种的线性组装，而 qc1.reference_fasta 未设置。
+  action: 请将 qc1.reference_fasta 指向该物种的线性组装。不能指向图本身：样本在包含它自身的泛基因组中的包含度是循环论证。
+
+E_REFERENCE_PATH_MISMATCH:
+  title: 图中的参考路径与参考 FASTA 不一致
+  detail: "{detail}"
+  action: 图并非由该参考构建，或参考路径处理有误；请核查构建过程与 FASTA。
+
+W_VARIANT_SCORE_HIGH:
+  title: 与参考的变异差异超过阈值
+  detail: "样本 {sample}：归一化得分 {observed}，阈值 {threshold}。"
+  action: 高分可能来自污染，也可能是样本本身差异较大；请结合包含度与 QC2 确认。
+
+W_SYLPH_FAILED:
+  title: sylph 在某个样本与某个数据库上运行失败
+  detail: "{detail}"
+  action: 请查看 logs/sylph_profile_<样本>_<库>.cmd.log；其他数据库的结果仍会使用。
+
+NA_NO_TAXONOMY:
+  title: 缺少分类文件，无法报告属
+  detail: "{detail}"
+  action: 请设置 qc1.taxonomy_gtdb / qc1.taxonomy_euk（GTDB：genome<TAB>lineage；RefSeq：taxonomy.tsv）。
+
+NA_GENUS_NOT_IN_DB:
+  title: 无法为外源序列给出属
+  detail: "{detail}"
+  action: 数据库可能不含该类群，或所有命中都低于 ANI 阈值；这不属于物种不符。
+
 # ── qc2 ─────────────────────────────────────────────────────────────────────
 CONTAM_CROSS_PHYLUM:
   title: 检出跨门及以上距离的外源序列

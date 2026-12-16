@@ -662,10 +662,22 @@ def test_cli_stats_writes_a_run_record(tmp_path):
     assert command.startswith("pgqc stats"), command
 
 
-def test_qc1_is_still_unwired(tmp_path):
+def test_qc1_is_wired_and_reports_the_missing_prepare_output(tmp_path):
+    """QC1 is implemented; without ``prepare`` it must say so, not pass.
+
+    It still exits SKIPPED here, but for a real reason -- the graph products and
+    sample sketches it reads do not exist -- rather than because nothing is wired.
+    """
     md = _project(tmp_path)
     out = os.path.join(str(tmp_path), "cli_out3")
-    assert cli.main(["qc1", "--metadata", md, "--outdir", out]) == EXIT_SKIP
+    code = cli.main(["qc1", "--metadata", md, "--outdir", out])
+    assert code == EXIT_SKIP
+    data = json.load(open(os.path.join(out, "qc1", "summary.json"),
+                          encoding="utf-8"))
+    assert not [f for f in data["findings"]
+                if f["check_id"].endswith("NOT_IMPLEMENTED")]
+    prepare = [f for f in data["findings"] if f["check_id"] == "QC1.PREPARE"]
+    assert prepare and "prepare" in (prepare[0]["action"] or "")
 
 
 # ── path coverage matrix (design §5.2) ──────────────────────────────────────
