@@ -74,8 +74,8 @@ W_REFERENCE_LENGTH_MISMATCH:
 
 W_NO_PATHS_RGFA:
   title: 图中没有路径行
-  detail: "该图为 rGFA，需要先重建参考路径，基于路径的质控才能运行。"
-  action: 参见文档中关于 rGFA 的章节。
+  detail: "{detail}"
+  action: "请确认图中含 P 行或 W 行；只有 S/L 行的图是 rGFA，需要先重建参考主干（参见文档中关于 rGFA 的章节）。"
 
 W_RESOURCE_INSUFFICIENT:
   title: 当前机器可能不足以完成本次运行
@@ -86,6 +86,31 @@ E_DB_MISSING:
   title: 必需的数据库不可用
   detail: "{detail}"
   action: "运行 'pgqc db check' 并配置缺失的数据库。"
+
+NA_DB_NOT_CONFIGURED:
+  title: 可选数据库未配置
+  detail: "可选数据库 {observed} 未配置，依赖它的检查项将报告 NA。"
+  action: "如不需要该项检查，无需处理。"
+
+E_REFERENCE_FASTA_MISSING:
+  title: 声明的参考 FASTA 不可读
+  detail: "graph.reference.fasta 指向 {observed}，该文件不存在或无法读取。"
+  action: "请将 graph.reference.fasta 指向构建该图所用的组装，或删除该字段。"
+
+NA_REFERENCE_LENGTH_UNAVAILABLE:
+  title: 该格式下不校验参考路径长度
+  detail: "格式 {observed} 下无法计算参考路径长度，仅校验了参考 FASTA 是否存在。"
+  action: "无需处理；将图转为 GFA 文本即可启用该项校验。"
+
+W_PATHS_UNREADABLE:
+  title: 路径行无法读取
+  detail: "图中存在路径行，但列举失败（{observed}）：{detail}"
+  action: "ODGI 请先转为 GFA（odgi view -g）；GBZ 请确认 vg 已安装且能读取该文件。"
+
+W_NAMING_PARTIAL:
+  title: 命名规则未能归属部分路径
+  detail: "{detail}"
+  action: "这些路径将被排除在按样本的检查之外；请对照报告给出的名称检查 naming.scheme / naming.regex。"
 
 # ── rGFA ────────────────────────────────────────────────────────────────────
 E_RGFA_BACKBONE_BROKEN:

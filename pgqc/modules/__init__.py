@@ -1,9 +1,13 @@
 """pgqc modules.
 
-Stage 1 wires none of them: the registry exists so ``pgqc.cli`` has a single
-dispatch point and each module can be added in stage 4 without touching the
-CLI.  A module receives ``(args, cfg, logger, ckpt)`` and returns a
-:class:`~pgqc.status.ModuleResult`.
+Each module receives ``(args, cfg, logger, ckpt)`` and returns a
+:class:`~pgqc.status.ModuleResult`.  ``pgqc.cli`` dispatches through
+:data:`registry`, so a module is added by importing it here -- the CLI does not
+change.
+
+Only ``validate`` is wired so far.  Every other command still resolves to
+``None`` and therefore reports SKIPPED with exit code 4, which is deliberate: an
+empty result would exit 0 and read as a clean pass.
 """
 
 from __future__ import annotations
@@ -11,8 +15,11 @@ from __future__ import annotations
 from typing import Callable, Dict
 
 from ..status import ModuleResult
+from . import validate as _validate
 
 #: module name -> implementation
-registry: Dict[str, Callable[..., ModuleResult]] = {}
+registry: Dict[str, Callable[..., ModuleResult]] = {
+    "validate": _validate.run,
+}
 
 __all__ = ["registry", "ModuleResult"]

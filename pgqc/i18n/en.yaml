@@ -75,8 +75,8 @@ W_REFERENCE_LENGTH_MISMATCH:
 
 W_NO_PATHS_RGFA:
   title: Graph has no path lines
-  detail: "The graph is an rGFA; reference paths must be reconstructed before path-based checks can run."
-  action: See the rGFA section of the documentation.
+  detail: "{detail}"
+  action: "Check that the graph carries P or W lines; a graph with only S/L lines is an rGFA and needs its reference backbone rebuilt (see the rGFA section)."
 
 W_RESOURCE_INSUFFICIENT:
   title: Machine may be too small for this run
@@ -87,6 +87,31 @@ E_DB_MISSING:
   title: Required database is not available
   detail: "{detail}"
   action: "Run 'pgqc db check' and configure the missing databases."
+
+NA_DB_NOT_CONFIGURED:
+  title: Optional database is not configured
+  detail: "The optional database {observed} is not configured, so the checks that use it report NA."
+  action: "No action required unless that check is wanted."
+
+E_REFERENCE_FASTA_MISSING:
+  title: Declared reference FASTA is not readable
+  detail: "graph.reference.fasta points at {observed}, which does not exist or cannot be read."
+  action: "Point graph.reference.fasta at the assembly the graph was built against, or remove the field."
+
+NA_REFERENCE_LENGTH_UNAVAILABLE:
+  title: Reference path length is not checked for this format
+  detail: "Reference path length cannot be computed for format {observed}; the reference FASTA was only checked for presence."
+  action: "No action required; convert the graph to GFA text to enable this check."
+
+W_PATHS_UNREADABLE:
+  title: Path lines could not be read
+  detail: "The graph has path lines but listing them failed ({observed}): {detail}"
+  action: "For ODGI convert to GFA first (odgi view -g); for GBZ check that vg is installed and can read the file."
+
+W_NAMING_PARTIAL:
+  title: Naming rule left some paths unattributed
+  detail: "{detail}"
+  action: "Those paths are excluded from per-sample checks; check naming.scheme / naming.regex against the reported names."
 
 # ── rGFA ────────────────────────────────────────────────────────────────────
 E_RGFA_BACKBONE_BROKEN:

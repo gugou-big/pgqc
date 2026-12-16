@@ -162,6 +162,65 @@ def test_link_check_can_be_disabled(tmp_path):
     assert reconstruct_backbone(str(p), require_links=False).ok
 
 
+#: What minigraph actually writes: the three tags are on SEGMENTS only, so the
+#: L lines carry no SR tag.  gfatools doc/rGFA.md: "rGFA ... requires three
+#: additional tags on each segment".
+MINIGRAPH_STYLE = """\
+H\tVN:Z:1.0
+S\tv1\tCTGAA\tSN:Z:chr1\tSO:i:0\tSR:i:0
+S\tv2\tACG\tSN:Z:chr1\tSO:i:5\tSR:i:0
+S\tv3\tTGGC\tSN:Z:chr1\tSO:i:8\tSR:i:0
+S\tv5\tTTTC\tSN:Z:foo\tSO:i:8\tSR:i:1
+L\tv1\t+\tv2\t+\t0M
+L\tv2\t+\tv3\t+\t0M
+L\tv2\t+\tv5\t+\t0M
+"""
+
+
+def test_untagged_links_are_used(tmp_path):
+    """Regression: filtering links by an SR tag they do not carry dropped every
+    link, so no real minigraph rGFA could ever reconstruct its backbone."""
+    p = tmp_path / "minigraph.rgfa"
+    p.write_text(MINIGRAPH_STYLE, encoding="utf-8")
+    bb = reconstruct_backbone(str(p))
+    assert bb.ok, bb.breaks
+    assert bb.paths == {"chr1": ["v1", "v2", "v3"]}
+    assert bb.lengths == {"chr1": 5 + 3 + 4}
+    assert bb.breaks == []
+
+
+def test_untagged_links_still_detect_a_real_gap(tmp_path):
+    """Keeping untagged links must not weaken the link check itself."""
+    text = MINIGRAPH_STYLE.replace("L\tv2\t+\tv3\t+\t0M\n", "")
+    p = tmp_path / "gap.rgfa"
+    p.write_text(text, encoding="utf-8")
+    bb = reconstruct_backbone(str(p))
+    assert not bb.ok
+    assert any(b["problem"] == "no link between consecutive segments"
+               for b in bb.breaks)
+
+
+def test_untagged_link_to_a_non_reference_segment_is_ignored(tmp_path):
+    """v2->v5 joins a rank-1 segment; it must not become a backbone break."""
+    p = tmp_path / "side.rgfa"
+    p.write_text(MINIGRAPH_STYLE, encoding="utf-8")
+    bb = reconstruct_backbone(str(p))
+    assert bb.ok, bb.breaks
+    assert "v5" not in [s for segs in bb.paths.values() for s in segs]
+
+
+def test_tagged_links_keep_the_stricter_rank_filter(tmp_path):
+    """A file that does tag its links keeps rank filtering on them."""
+    text = MINIGRAPH_STYLE.replace("L\tv2\t+\tv3\t+\t0M",
+                                   "L\tv2\t+\tv3\t+\t0M\tSR:i:1")
+    p = tmp_path / "tagged.rgfa"
+    p.write_text(text, encoding="utf-8")
+    bb = reconstruct_backbone(str(p))
+    assert not bb.ok
+    assert any(b["problem"] == "no link between consecutive segments"
+               for b in bb.breaks)
+
+
 def test_reverse_complement_link_counts(tmp_path):
     # A backbone written on the reverse strand: "- -" edges, still a walk.
     text = """\

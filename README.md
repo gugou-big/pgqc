@@ -54,7 +54,8 @@ thread budget, distributed internally so jobs never oversubscribe), `--config`,
 
 ## Status
 
-**Stage 1 (skeleton) is implemented and tested.** What exists today:
+**Stage 1 (skeleton) and stage 2 (`validate`) are implemented and tested.** What
+exists today:
 
 | Component | State |
 | :--- | :--- |
@@ -68,10 +69,14 @@ thread budget, distributed internally so jobs never oversubscribe), `--config`,
 | `pgqc metadata` | metadata schema, structural validation, worked example |
 | `pgqc db` | database registry with `list` / `info` / `check` / `download` |
 | `pgqc i18n` | bilingual (en/zh) reason-code catalogue, key-for-key identical in both languages |
-| `pgqc cli` | every command parses, resolves its inputs and reports a plan (`--dry-run`); no QC module wired yet |
+| `pgqc paths` | graph path enumeration for GFA text and GBZ; reference-path candidates; path lengths in bp |
+| `pgqc taxonomy` | NCBI taxdump loading, lineage and taxonomic distance between two taxids |
+| `pgqc fasta` | contig names and lengths from a `.fai` index or by streaming headers |
+| `pgqc validate` | **the first implemented QC command**: species/taxid, graph format, path and naming rules, sample and haplotype agreement, reference path length against the reference FASTA, assemblies, the databases this run will actually read, and a resource estimate |
+| `pgqc cli` | every command parses, resolves its inputs and reports a plan (`--dry-run`); modules other than `validate` are not wired yet |
 
-188 unit tests pass. The QC modules themselves (stages 2–5: `validate`, `prepare`,
-`stats`, `qc1`–`qc5`, `report`) are **not implemented yet** — a module without an
+302 unit tests pass. The remaining QC modules (stages 3–5: `prepare`, `stats`,
+`qc1`–`qc5`, `report`) are **not implemented yet** — a module without an
 implementation returns exit code 4 (`SKIPPED`) and says so in the log.
 
 The audit of the existing research code and the packaging design are in

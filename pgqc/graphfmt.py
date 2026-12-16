@@ -199,32 +199,57 @@ class Backbone:
 
 
 def _iter_rank0(path: str) -> Iterator[Tuple[BackboneSegment, Optional[Tuple[str, str, str, str]]]]:
-    """Yield rank-0 segments and rank-0 links from an rGFA.
+    """Yield rank-0 segments and links from an rGFA.
 
     Links are yielded as ``(from, from_orient, to, to_orient)`` with ``None``
     as the segment when the record is a segment line.
+
+    Only segments are filtered by rank unconditionally.  The rGFA spec puts
+    ``SN``/``SO``/``SR`` on *segments* ("requires three additional tags on each
+    segment", gfatools doc/rGFA.md), and minigraph writes plain
+    ``L <a> + <b> + 0M`` lines with no tags at all.  Requiring an ``SR`` tag on
+    links therefore drops every link in a real rGFA and makes the backbone
+    unreconstructable.
+
+    So a link is kept when it carries no ``SR`` tag, and filtered to rank 0 when
+    it does: a file that tags its links keeps the stricter behaviour, and a file
+    that does not is no longer silently broken.  Either way
+    :func:`reconstruct_backbone` only looks up a link between two segments it has
+    already accepted as rank 0, so a link to a non-reference segment is never
+    consulted.
     """
     with open_text(path) as fh:
         for line in fh:
             if not line or line[0] not in "SL":
                 continue
             f = line.rstrip("\n").split("\t")
-            tags = _tags_of(f[3:] if f[0] == "S" else f[5:])
+            if f[0] == "L":
+                if len(f) < 6:
+                    continue
+                tags = _tags_of(f[5:])
+                if "SR" in tags:
+                    try:
+                        if int(tags["SR"]) != 0:
+                            continue
+                    except ValueError:
+                        continue
+                yield None, (f[1], f[2], f[3], f[4])
+                continue
+            if len(f) < 3:
+                continue
+            tags = _tags_of(f[3:])
             try:
                 sr = int(tags.get("SR", "-1"))
             except ValueError:
                 sr = -1
             if sr != 0:
                 continue
-            if f[0] == "S" and len(f) >= 3:
-                seq = f[2]
-                try:
-                    so = int(tags.get("SO", "-1"))
-                except ValueError:
-                    so = -1
-                yield BackboneSegment(f[1], len(seq), tags.get("SN", ""), so, sr), None
-            elif f[0] == "L" and len(f) >= 6:
-                yield None, (f[1], f[2], f[3], f[4])
+            seq = f[2]
+            try:
+                so = int(tags.get("SO", "-1"))
+            except ValueError:
+                so = -1
+            yield BackboneSegment(f[1], len(seq), tags.get("SN", ""), so, sr), None
 
 
 def reconstruct_backbone(path: str, require_links: bool = True) -> Backbone:
