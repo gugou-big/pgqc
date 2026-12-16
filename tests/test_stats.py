@@ -13,6 +13,7 @@ import pytest
 from pgqc import cli
 from pgqc import gfastats
 from pgqc.modules import stats as S
+from pgqc.naming import PathScheme
 from pgqc.status import EXIT_FAIL, EXIT_OK, EXIT_SKIP, EXIT_WARN, Status
 
 # ── fixtures ────────────────────────────────────────────────────────────────
@@ -665,6 +666,149 @@ def test_qc1_is_still_unwired(tmp_path):
     md = _project(tmp_path)
     out = os.path.join(str(tmp_path), "cli_out3")
     assert cli.main(["qc1", "--metadata", md, "--outdir", out]) == EXIT_SKIP
+
+
+# ── path coverage matrix (design §5.2) ──────────────────────────────────────
+
+#: two samples x one contig each, then a second contig: 2 haps x 2 contigs = 4
+MATRIX = """\
+H\tVN:Z:1.0
+S\ts1\tACGTACGTAC
+S\ts2\tTTTTGGGGCC
+S\ts3\tCCCCAAAATT
+S\ts4\tGGGGTTTTAA
+L\ts1\t+\ts2\t+\t0M
+L\ts3\t+\ts4\t+\t0M
+P\tHG1#1#chr1\ts1,s2\t*
+P\tHG1#1#chr2\ts3,s4\t*
+P\tHG2#1#chr1\ts1,s2\t*
+P\tHG2#1#chr2\ts3,s4\t*
+"""
+
+
+def test_matrix_complete_is_a_pass(tmp_path):
+    st = _scan(tmp_path, MATRIX)
+    fs = S.check_path_matrix(st, PathScheme(), "en")
+    assert len(fs) == 1
+    assert fs[0].status == Status.PASS
+    assert "2 haplotype(s) x 2 contig(s) = 4 path(s)" in fs[0].message
+
+
+def test_matrix_reports_a_missing_combination(tmp_path):
+    st = _scan(tmp_path, MATRIX.replace("P\tHG2#1#chr2\ts3,s4\t*\n", ""))
+    fs = S.check_path_matrix(st, PathScheme(), "en")
+    inc = [f for f in fs if f.reason_code == "W_PATH_MATRIX_INCOMPLETE"]
+    assert len(inc) == 1
+    assert inc[0].status == Status.WARN
+    assert (inc[0].observed, inc[0].threshold) == (3, 4)
+    assert "HG2#1#chr2" in inc[0].message
+
+
+def test_matrix_counts_a_repeated_path_name(tmp_path):
+    """A name is a key in the scanner's path map, so a repeat used to be
+    overwritten silently: p_lines said 5 while n_paths said 4, and the matrix
+    reported a complete matrix.  The scanner now counts the repeat."""
+    text = MATRIX + "P\tHG2#1#chr2\ts3,s4\t*\n"
+    st = _scan(tmp_path, text)
+    assert st.p_lines == 5
+    assert st.n_paths == 4                      # distinct names
+    assert st.n_duplicate_paths == 1
+    fs = S.check_path_matrix(st, PathScheme(), "en")
+    dup = [f for f in fs if f.reason_code == "W_PATH_MATRIX_DUPLICATE"]
+    assert len(dup) == 1 and dup[0].status == Status.WARN
+    assert not [f for f in fs if f.status == Status.PASS]
+
+
+def test_matrix_w_lines_do_not_go_through_the_naming_scheme(tmp_path):
+    """A W line states sample/hap/seqid itself, so a custom P-line regex must
+    not be applied to it (same rule as paths.iter_gfa_paths)."""
+    st = _scan(tmp_path, MIXED)
+    custom = PathScheme("custom", r"^(?P<sample>[^_]+)_(?P<hap>\d+)$")
+    fs = S.check_path_matrix(st, custom, "en")
+    codes = {f.reason_code for f in fs}
+    assert "W_PATH_MATRIX_INCOMPLETE" not in codes, [f.message for f in fs]
+    assert any(f.status == Status.PASS for f in fs), [f.message for f in fs]
+
+
+def test_matrix_is_na_when_no_path_name_parses(tmp_path):
+    st = _scan(tmp_path, CLEAN)
+    fs = S.check_path_matrix(st, PathScheme("custom", r"^(?P<sample>ZZZ)$"), "en")
+    assert len(fs) == 1 and fs[0].status == Status.NA
+    assert not [f for f in fs if f.reason_code.startswith("W_PATH_MATRIX")]
+
+
+def test_matrix_is_silent_without_paths(tmp_path):
+    st = _scan(tmp_path, NO_PATHS)
+    assert S.check_path_matrix(st, PathScheme(), "en") == []
+
+
+# ── prepare --rgfa-walks (decision D7) ──────────────────────────────────────
+
+RGFA = """\
+H\tVN:Z:1.0
+S\tv1\tACGTACGTAC\tSN:Z:chr1\tSO:i:0\tSR:i:0
+S\tv2\tTTTTGGGGCC\tSN:Z:chr1\tSO:i:10\tSR:i:0
+S\tv3\tCCCCAAAATT\tSN:Z:chr1\tSO:i:20\tSR:i:1
+L\tv1\t+\tv2\t+\t0M
+L\tv2\t+\tv3\t+\t0M
+"""
+
+
+def _walks(tmp_path, text, name="walks.gfa"):
+    return _w(os.path.join(str(tmp_path), name), text)
+
+
+def _append(tmp_path, walks_text, out_name="graph.p.gfa"):
+    from pgqc.graphfmt import convert_rgfa_to_gfa10
+    from pgqc.modules import prepare as P
+    rgfa = _w(os.path.join(str(tmp_path), "graph.rgfa"), RGFA)
+    walks = _walks(tmp_path, walks_text)
+    out_p = os.path.join(str(tmp_path), out_name)
+    assert convert_rgfa_to_gfa10(rgfa, out_p).ok
+    found = []
+    n = P._append_walks_as_p_lines(rgfa, walks, out_p, found, "en")
+    return n, found, open(out_p, encoding="utf-8").read()
+
+
+def test_walks_become_p_lines(tmp_path):
+    n, found, text = _append(tmp_path, "W\tHG1\t1\tchr1\t0\t20\t>v1>v2\n")
+    assert n == 1
+    assert "P\tHG1#1#chr1\tv1+,v2+\t*" in text
+    # the output stays a pure GFA 1.0: mixing P and W lines is what stats warns about
+    assert not [l for l in text.splitlines() if l.startswith("W")]
+    assert any(f.status == Status.PASS for f in found)
+
+
+def test_walks_keep_reverse_orientation(tmp_path):
+    n, _found, text = _append(tmp_path, "W\tHG1\t1\tchr1\t0\t30\t>v1>v2<v3\n")
+    assert n == 1
+    assert "P\tHG1#1#chr1\tv1+,v2+,v3-\t*" in text
+
+
+def test_walks_over_a_foreign_node_are_rejected(tmp_path):
+    """A walk built against a different graph must not produce paths that
+    silently disagree with the sequences."""
+    n, found, text = _append(tmp_path, "W\tHG1\t1\tchr1\t0\t20\t>v1>vNOPE\n")
+    assert n == 0
+    assert "HG1" not in text
+    assert any(f.reason_code == "E_GFA_UNKNOWN_SEGMENT"
+               and f.status == Status.FAIL for f in found)
+
+
+def test_walks_malformed_line_is_counted_not_accepted(tmp_path):
+    n, found, _text = _append(tmp_path, "W\tHG1\t1\tchr1\n")
+    assert n == 0
+    assert any(f.reason_code == "W_WALKS_MALFORMED" for f in found)
+
+
+def test_walks_missing_file_is_a_fail_not_a_crash(tmp_path):
+    from pgqc.modules import prepare as P
+    rgfa = _w(os.path.join(str(tmp_path), "graph.rgfa"), RGFA)
+    found = []
+    n = P._append_walks_as_p_lines(rgfa, os.path.join(str(tmp_path), "absent.gfa"),
+                                   os.path.join(str(tmp_path), "x.gfa"), found, "en")
+    assert n == 0
+    assert any(f.status == Status.FAIL for f in found)
 
 
 def test_prepare_is_wired_and_skips_what_it_cannot_run(tmp_path):

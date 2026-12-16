@@ -47,6 +47,11 @@ E_SAMPLE_EXTRA_IN_GRAPH:
   detail: "图中有 {observed} 个样本未在元数据中声明：{detail}"
   action: 请补充声明，或确认这些样本应被排除。
 
+W_HAPLOTYPE_COUNT_MISMATCH:
+  title: 单倍体数与声明的倍性不一致
+  detail: "样本 {sample}：元数据声明倍性 {threshold}，图中为 {observed} 个。"
+  action: 请确认倍性，或显式列出 haplotypes。
+
 E_HAPLOTYPE_COUNT_MISMATCH:
   title: 单倍体数与元数据不一致
   detail: "样本 {sample}：元数据声明 {threshold} 个，图中为 {observed} 个。"
@@ -132,7 +137,7 @@ NA_SINGLE_REFERENCE_PATH:
 E_HAPLOTYPE_TRUNCATED:
   title: 提取出的单倍体长度异常偏短
   detail: "{detail}"
-  action: 提取过程提前终止，请检查图与 VCF。
+  action: "提取过程提前终止，请检查图与 VCF。该 FASTA 不会建 sketch。"
 
 E_HAPLOTYPE_LENGTH_MISMATCH:
   title: 提取出的单倍体与路径表不符
@@ -148,6 +153,11 @@ E_TOOL_FAILED:
   title: 外部工具未产出可用结果
   detail: "{detail}"
   action: "请查看 logs/<步骤>.cmd.log 中工具自身的报错；已声明的输出文件已被删除，下游不会读到残缺文件。"
+
+W_SKETCH_FAILED:
+  title: 单倍体已通过校验但建 sketch 失败
+  detail: "{detail}"
+  action: "FASTA 已保留且内容正确；请修复 sourmash 后用 --sketch-only 重跑。QC3 需要该签名。"
 
 # ── stats ───────────────────────────────────────────────────────────────────
 ISOLATED_NODES:
@@ -169,6 +179,21 @@ W_NO_VARIATION:
   title: 图中无变异
   detail: "{detail}"
   action: 请确认该图本应包含多于一条路径。
+
+W_PATH_MATRIX_INCOMPLETE:
+  title: 路径覆盖矩阵不完整
+  detail: "{detail}"
+  action: "缺失的 sample/hap/contig 组合没有对应路径；依赖它的逐样本检查会报 NA。"
+
+W_PATH_MATRIX_DUPLICATE:
+  title: 同一 sample/hap/contig 组合被多条路径占据
+  detail: "{detail}"
+  action: 请确认这些重复是有意为之；否则其中一条是命名冲突。
+
+W_WALKS_MALFORMED:
+  title: walks 文件中存在格式错误的 W 行
+  detail: "{detail}"
+  action: "请用 gfa-to-tabix from-gaf 重建 walks 文件；W 行必须含全部七个字段。"
 
 E_GFA_MALFORMED:
   title: GFA 记录格式错误

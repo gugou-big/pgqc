@@ -74,11 +74,11 @@ What exists today:
 | `pgqc fasta` | contig names and lengths from a `.fai` index or by streaming headers |
 | `pgqc gfastats` | one streaming pass over GFA text for structure and topology |
 | `pgqc validate` | species/taxid, graph format, path and naming rules, sample and haplotype agreement, reference path length against the reference FASTA, assemblies, the databases this run will actually read, and a resource estimate |
-| `pgqc stats` | GFA well-formedness (malformed records, links to unknown segments, unknown sequence lengths, mixed `P`/`W`, duplicate segments, star sequences) and the topological hard checks (isolated nodes, self-loop fraction, hub degree, no variation) — thresholds configurable |
-| `pgqc prepare` | P-line GFA, GBZ, ODGI, snarls + deconstruct VCF with an explicit reference prefix, the path table, and per-haplotype extraction that is **verified against the path table before anything consumes it**, then sketched. Writes a manifest of every product and every verification |
+| `pgqc stats` | GFA well-formedness (malformed records, links to unknown segments, unknown sequence lengths, mixed `P`/`W`, duplicate segments, duplicate path names, star sequences), the topological hard checks (isolated nodes, self-loop fraction, hub degree, no variation) — thresholds configurable — and path coverage (`sample × hap × contig` completeness and duplicates) |
+| `pgqc prepare` | P-line GFA, GBZ, ODGI, snarls + deconstruct VCF with an explicit reference prefix, the path table, and per-haplotype extraction that is **verified against the path table before anything consumes it**, then sketched. Writes a manifest of every product and every verification. `--rgfa-walks` appends externally built sample walks to a reconstructed rGFA |
 | `pgqc cli` | every command parses, resolves its inputs and reports a plan (`--dry-run`) |
 
-374 unit tests pass.
+385 unit tests pass.
 
 **What has and has not been run.** `validate` and `stats` are pure Python over
 GFA text and were exercised end to end, including on malformed graphs. `prepare`

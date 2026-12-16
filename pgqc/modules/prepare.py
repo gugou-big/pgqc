@@ -40,13 +40,13 @@ from __future__ import annotations
 import gzip
 import json
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .. import fasta as fasta_mod
 from .. import runner
 from ..checkpoint import file_digest
 from ..graphfmt import GBZ, GFA10, GFA11, ODGI, RGFA, UNKNOWN, Backbone, detect, \
-    convert_rgfa_to_gfa10
+    convert_rgfa_to_gfa10, open_text
 from ..i18n import render
 from ..metadata import Metadata
 from ..naming import PathScheme, make_stem, match_sample
@@ -163,9 +163,111 @@ class Manifest:
 
 # ── steps ───────────────────────────────────────────────────────────────────
 
+def _segment_names(path: str) -> Set[str]:
+    """Every segment id defined by the S lines of a GFA.
+
+    Only used when ``--rgfa-walks`` is given, so the memory this costs (one
+    string per node) is paid only by the runs that need the validation.
+    """
+    names: Set[str] = set()
+    try:
+        with open_text(path) as fh:
+            for line in fh:
+                if line[:1] == "S":
+                    f = line.rstrip("\n").split("\t")
+                    if len(f) >= 2 and f[1]:
+                        names.add(f[1])
+    except (OSError, UnicodeDecodeError, EOFError):
+        return set()
+    return names
+
+
+def _append_walks_as_p_lines(src: str, walks: str, out_p: str,
+                             findings: List[Finding], lang: str) -> int:
+    """Append an externally built walks GFA to the reconstructed rGFA as P lines.
+
+    ``--rgfa-walks`` is the optional D7 flow: the user runs
+    ``minigraph -cxasm --vc`` and ``gfa-to-tabix from-gaf`` themselves, and pgqc
+    only reads the result.  The file therefore holds W lines over the *same*
+    node ids as the rGFA.
+
+    Each W line becomes a P line named ``sample#hap#seqid``, which keeps the
+    output a pure GFA 1.0 (mixing P and W lines is what ``stats`` warns about)
+    and lets the existing path table, extraction and QC3 work unchanged.  A walk
+    is only accepted when every segment it visits is defined in the graph: a W
+    line over a different graph would otherwise produce paths that silently
+    disagree with the sequences.
+    """
+    if not os.path.exists(walks):
+        findings.append(_f("PREPARE.RGFA.WALKS", Status.FAIL, "E_GRAPH_MISSING",
+                           lang, observed=walks,
+                           detail="--rgfa-walks file does not exist"))
+        return 0
+
+    known = _segment_names(src)
+    n_written = n_malformed = 0
+    bad: List[str] = []
+    try:
+        with open_text(walks) as fh, \
+                open(out_p, "a", encoding="utf-8", newline="\n") as fout:
+            for line in fh:
+                if line[:1] != "W":
+                    continue
+                f = line.rstrip("\n").rstrip("\r").split("\t")
+                # W <sample> <hap> <seqid> <start> <end> <walk>
+                if len(f) < 7 or not all(f[1:7]):
+                    n_malformed += 1
+                    continue
+                sample, hap, seqid, walk = f[1], f[2], f[3], f[6]
+                steps: List[str] = []
+                name = ""
+                orient = "+"
+                for ch in walk:
+                    if ch in "><":
+                        if name:
+                            steps.append(name + orient)
+                        name, orient = "", ("+" if ch == ">" else "-")
+                    else:
+                        name += ch
+                if name:
+                    steps.append(name + orient)
+                unknown = [s[:-1] for s in steps
+                           if s[:-1] not in known]
+                if not steps or unknown:
+                    bad.append(f"{sample}#{hap}#{seqid}")
+                    continue
+                fout.write(f"P\t{sample}#{hap}#{seqid}\t{','.join(steps)}\t*\n")
+                n_written += 1
+    except (OSError, UnicodeDecodeError, EOFError) as exc:
+        findings.append(_f("PREPARE.RGFA.WALKS", Status.FAIL, "E_GRAPH_MISSING",
+                           lang, observed=walks, detail=str(exc)))
+        return n_written
+
+    if bad:
+        findings.append(_f(
+            "PREPARE.RGFA.WALKS", Status.FAIL, "E_GFA_UNKNOWN_SEGMENT", lang,
+            observed=len(bad),
+            detail=f"{len(bad)} walk(s) visit a segment that is not defined in "
+                   f"the graph, e.g. {bad[:3]}; the walks file must be built "
+                   f"against this exact rGFA"))
+    if n_malformed:
+        findings.append(_f(
+            "PREPARE.RGFA.WALKS", Status.WARN, "W_WALKS_MALFORMED", lang,
+            observed=n_malformed,
+            detail=f"{n_malformed} W line(s) in the walks file lack a required "
+                   f"field and were skipped"))
+    if n_written:
+        findings.append(_plain(
+            "PREPARE.RGFA.WALKS", Status.PASS,
+            f"{n_written} sample path(s) appended from {os.path.basename(walks)}",
+            observed=n_written))
+    return n_written
+
+
 def _step_p_gfa(md: Metadata, outdir: str, logdir: str, tools: Dict[str, str],
                 manifest: Manifest, findings: List[Finding], lang: str,
-                threads: int) -> Tuple[Optional[str], Any]:
+                threads: int, rgfa_walks: Optional[str] = None
+                ) -> Tuple[Optional[str], Any]:
     """A GFA with P lines, which is what odgi and the path table need."""
     src = md.resolve(md.graph_file)
     info = detect(src)
@@ -185,13 +287,38 @@ def _step_p_gfa(md: Metadata, outdir: str, logdir: str, tools: Dict[str, str],
                                "E_RGFA_BACKBONE_BROKEN", lang,
                                observed=len(bb.breaks), detail=bb.reason))
             return None, info
+        note = "rGFA with the rank-0 backbone as P lines"
+        n_walks = 0
+        if rgfa_walks:
+            n_walks = _append_walks_as_p_lines(src, rgfa_walks, out_p, findings,
+                                               lang)
+            note += f"; {n_walks} sample path(s) from --rgfa-walks"
         manifest.add("graph.p.gfa", out_p, "gfa", checksum=False,
-                     source=src, note="rGFA with the rank-0 backbone as P lines")
+                     source=src, note=note)
         findings.append(_plain(
             "PREPARE.PGFA", Status.PASS,
-            f"rGFA backbone written as P lines: {len(bb.paths)} path(s)",
-            observed=len(bb.paths)))
+            f"rGFA backbone written as P lines: {len(bb.paths)} path(s)"
+            + (f" plus {n_walks} sample path(s)" if n_walks else ""),
+            observed=len(bb.paths) + n_walks))
+        if not rgfa_walks:
+            # Sample-level checks have nothing to work with; say so here rather
+            # than letting QC3 discover it later.
+            findings.append(Finding(
+                check_id="PREPARE.RGFA.SAMPLE_PATHS", status=Status.NA,
+                reason_code="NA_SINGLE_REFERENCE_PATH",
+                observed=len(bb.paths),
+                message="the rGFA provides the reference path only; sample "
+                        "paths were not reconstructed",
+                action="Run minigraph -cxasm --vc and gfa-to-tabix from-gaf "
+                       "against this rGFA, then re-run with --rgfa-walks"))
         return out_p, info
+
+    if rgfa_walks:
+        findings.append(_plain(
+            "PREPARE.RGFA.WALKS", Status.NA,
+            f"--rgfa-walks was given but the graph is {info.format}, not an "
+            f"rGFA; the option was ignored",
+            action="Drop --rgfa-walks for this graph"))
 
     if info.format in (GFA10,) or (info.format == GFA11 and info.p_lines):
         # Already has P lines: the input is its own P-line GFA.  Copying it would
@@ -665,14 +792,33 @@ def _step_haplotypes(md: Metadata, gbz: Optional[str], idx: Optional[PathIndex],
                                 expected=expected_bp, observed=got_bp)
 
             # A haplotype far shorter than the reference is the truncation
-            # signature the audit found.
+            # signature the audit found.  Design §5.1 makes this a FAIL, and the
+            # file is not sketched: a truncated FASTA would produce a sketch of
+            # the wrong sequence, which is worse than no sketch at all.
             if ref_bp and got_bp < min_ratio * ref_bp:
+                kept = fa + ".truncated"
+                os.replace(fa, kept)
+                manifest.verify(f"haplotype_length_ratio:{stem}", False,
+                                expected=int(min_ratio * ref_bp),
+                                observed=got_bp, kept=kept)
                 findings.append(_f(
-                    "PREPARE.HAPLOTYPE.LENGTH", Status.WARN,
+                    "PREPARE.HAPLOTYPE.LENGTH", Status.FAIL,
                     "E_HAPLOTYPE_TRUNCATED", lang, sample=s.name, hap=hap,
                     observed=got_bp, threshold=int(min_ratio * ref_bp),
                     detail=f"{stem}: {got_bp:,} bp is under "
-                           f"{min_ratio:.0%} of the reference's {ref_bp:,} bp"))
+                           f"{min_ratio:.0%} of the reference's {ref_bp:,} bp; "
+                           f"the file was kept as {os.path.basename(kept)} and "
+                           f"not sketched"))
+                continue
+            if ref_bp:
+                manifest.verify(f"haplotype_length_ratio:{stem}", True,
+                                expected=int(min_ratio * ref_bp), observed=got_bp)
+            else:
+                # No reference FASTA to compare against: record that the ratio
+                # check did not run, rather than an unconditional pass.
+                manifest.verify(f"haplotype_length_ratio:{stem}", None,
+                                expected=None, observed=got_bp,
+                                reason="no reference FASTA declared")
 
             manifest.add(f"haplotypes/{stem}.fa", fa, "fasta", checksum=False,
                          sample=s.name, hap=hap, bp=got_bp, records=got_n)
@@ -699,12 +845,18 @@ def _step_haplotypes(md: Metadata, gbz: Optional[str], idx: Optional[PathIndex],
                     if os.path.exists(tmp):
                         os.remove(tmp)
             except runner.ToolError as exc:
+                # The FASTA is intact and verified; only the sketch is missing.
+                # That is a warning, not the tool failure that leaves no output
+                # at all -- and the haplotype is NOT counted as ready, because
+                # QC3 needs the signature.
                 findings.append(_f(
-                    "PREPARE.HAPLOTYPE.SKETCH", Status.WARN, "E_TOOL_FAILED", lang,
-                    sample=s.name, hap=hap, observed="sourmash sketch",
-                    detail=f"{stem}: sketching failed ({exc}); the FASTA was kept"))
-                n_ok += 1
+                    "PREPARE.HAPLOTYPE.SKETCH", Status.WARN, "W_SKETCH_FAILED",
+                    lang, sample=s.name, hap=hap, observed="sourmash sketch",
+                    detail=f"{stem}: sketching failed ({exc}); the verified "
+                           f"FASTA was kept, but this haplotype has no sketch"))
+                manifest.verify(f"sketch:{stem}", False, reason=str(exc))
                 continue
+            manifest.verify(f"sketch:{stem}", True)
 
             manifest.add(f"sigs/{stem}.sig", sig, "sketch", sample=s.name, hap=hap,
                          scaled=scaled)
@@ -715,11 +867,18 @@ def _step_haplotypes(md: Metadata, gbz: Optional[str], idx: Optional[PathIndex],
                 manifest.products[f"haplotypes/{stem}.fa"]["deleted"] = True
                 n_deleted += 1
 
+    # The summary must reflect what happened: a run where haplotypes were
+    # rejected is not an unqualified PASS.  The individual FAIL findings are
+    # what make the module fail; this line just must not claim success.
+    n_rejected = sum(1 for f in findings
+                     if f.check_id.startswith("PREPARE.HAPLOTYPE")
+                     and f.status == Status.FAIL)
     findings.append(_plain(
-        "PREPARE.HAPLOTYPES", Status.PASS,
+        "PREPARE.HAPLOTYPES", Status.WARN if n_rejected else Status.PASS,
         f"{n_ok} haplotype(s) ready ({n_reused} reused, {n_sketched} sketched, "
-        f"{n_deleted} FASTA deleted after sketching)",
-        observed=n_ok))
+        f"{n_deleted} FASTA deleted after sketching)"
+        + (f"; {n_rejected} rejected" if n_rejected else ""),
+        observed=n_ok, threshold=n_rejected))
 
 
 # ── entry point ─────────────────────────────────────────────────────────────
@@ -751,7 +910,7 @@ def run(args, cfg: Dict[str, Any], logger, ckpt) -> ModuleResult:
         return res
 
     p_gfa, info = _step_p_gfa(md, outdir, logdir, tools, manifest, findings, lang,
-                              threads)
+                              threads, getattr(args, "rgfa_walks", None))
     gbz = _step_gbz(md, outdir, logdir, tools, manifest, findings, lang, threads)
     _step_og(md, p_gfa, outdir, logdir, tools, manifest, findings, lang, threads)
 

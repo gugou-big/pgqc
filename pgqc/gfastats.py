@@ -79,6 +79,11 @@ class GraphStats:
     path_steps: Dict[str, int] = field(default_factory=dict)
     path_kind: Dict[str, str] = field(default_factory=dict)
     n_malformed_paths: int = 0
+    #: paths whose name was already seen.  A name is a key in ``path_steps``, so
+    #: a repeat would otherwise be overwritten silently and the path count would
+    #: come out lower than the line count -- which is exactly what the coverage
+    #: matrix has to be able to see.
+    n_duplicate_paths: int = 0
     #: segments visited by at least one path
     segments_in_paths: Set[str] = field(default_factory=set)
 
@@ -98,7 +103,25 @@ class GraphStats:
 
     @property
     def n_paths(self) -> int:
+        """Number of *distinct* path names.
+
+        A name repeated on several lines counts once here; ``n_duplicate_paths``
+        carries the difference, and ``p_lines + w_lines`` the total.
+        """
         return len(self.path_steps)
+
+    def add_path(self, name: str, kind: str, n_steps: int) -> None:
+        """Record one P or W line.
+
+        A repeated name is counted rather than overwritten: it means two lines
+        claim the same sample/hap/contig, which the coverage matrix has to be
+        able to report.
+        """
+        if name in self.path_steps:
+            self.n_duplicate_paths += 1
+            return
+        self.path_steps[name] = n_steps
+        self.path_kind[name] = kind
 
     @property
     def has_paths(self) -> bool:
@@ -173,6 +196,8 @@ class GraphStats:
                        "mean_undirected": (sum(self.undirected_degree.values())
                                            / self.n_nodes) if self.n_nodes else 0.0},
             "paths": {"n": self.n_paths, "n_malformed": self.n_malformed_paths,
+                      "n_duplicate": self.n_duplicate_paths,
+                      "n_lines": self.p_lines + self.w_lines,
                       "has_paths": self.has_paths,
                       "mixed_p_and_w": self.mixed_p_and_w},
             "topology": {"n_isolated_nodes": len(self.isolated_nodes()),
@@ -300,8 +325,7 @@ def scan_gfa(path: str) -> GraphStats:
                                      "fewer than 3 fields or an empty name/steps", line)
                         continue
                     steps = [s.rstrip("+-") for s in f[2].split(",") if s]
-                    st.path_steps[f[1]] = len(steps)
-                    st.path_kind[f[1]] = "P"
+                    st.add_path(f[1], "P", len(steps))
                     st.segments_in_paths.update(steps)
 
                 elif rec == "W":
@@ -314,8 +338,7 @@ def scan_gfa(path: str) -> GraphStats:
                         continue
                     name = f"{f[1]}#{f[2]}#{f[3]}"
                     steps = _walk_segments(f[6])
-                    st.path_steps[name] = len(steps)
-                    st.path_kind[name] = "W"
+                    st.add_path(name, "W", len(steps))
                     st.segments_in_paths.update(steps)
     except (OSError, UnicodeDecodeError, EOFError) as exc:
         st.error = str(exc)

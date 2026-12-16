@@ -48,6 +48,11 @@ E_SAMPLE_EXTRA_IN_GRAPH:
   detail: "{observed} sample(s) in the graph are not declared in the metadata: {detail}"
   action: Declare them, or confirm they should be excluded.
 
+W_HAPLOTYPE_COUNT_MISMATCH:
+  title: Haplotype count differs from the declared ploidy
+  detail: "Sample {sample}: metadata declares ploidy {threshold}, the graph has {observed}."
+  action: Confirm the ploidy, or list the haplotypes explicitly.
+
 E_HAPLOTYPE_COUNT_MISMATCH:
   title: Haplotype count differs between metadata and graph
   detail: "Sample {sample}: metadata declares {threshold}, the graph has {observed}."
@@ -133,7 +138,7 @@ NA_SINGLE_REFERENCE_PATH:
 E_HAPLOTYPE_TRUNCATED:
   title: Extracted haplotype is suspiciously short
   detail: "{detail}"
-  action: The extraction stopped early; inspect the graph and the VCF.
+  action: "The extraction stopped early; inspect the graph and the VCF. The FASTA is not sketched."
 
 E_HAPLOTYPE_LENGTH_MISMATCH:
   title: Extracted haplotype does not match the path table
@@ -149,6 +154,11 @@ E_TOOL_FAILED:
   title: An external tool produced no usable output
   detail: "{detail}"
   action: "Read logs/<step>.cmd.log for the tool's own message; the declared outputs were deleted so nothing downstream can pick up a partial file."
+
+W_SKETCH_FAILED:
+  title: Sketching failed for an otherwise verified haplotype
+  detail: "{detail}"
+  action: "The FASTA was kept and is correct; fix sourmash and re-run with --sketch-only. QC3 needs the signature."
 
 # ── stats ───────────────────────────────────────────────────────────────────
 ISOLATED_NODES:
@@ -170,6 +180,21 @@ W_NO_VARIATION:
   title: Graph has no variation
   detail: "{detail}"
   action: Confirm this graph is meant to hold more than one path.
+
+W_PATH_MATRIX_INCOMPLETE:
+  title: Path coverage matrix is incomplete
+  detail: "{detail}"
+  action: "A missing sample/hap/contig combination has no path; per-sample checks that need it will report NA."
+
+W_PATH_MATRIX_DUPLICATE:
+  title: A sample/hap/contig combination is claimed by several paths
+  detail: "{detail}"
+  action: Confirm the duplicates are intentional; otherwise one of them is a naming collision.
+
+W_WALKS_MALFORMED:
+  title: Malformed W line in the walks file
+  detail: "{detail}"
+  action: "Rebuild the walks file with gfa-to-tabix from-gaf; a W line needs all seven fields."
 
 E_GFA_MALFORMED:
   title: Malformed GFA record

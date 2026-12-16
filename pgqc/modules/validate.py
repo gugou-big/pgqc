@@ -254,8 +254,11 @@ def check_samples(md: Metadata, idx: Optional[PathIndex], scheme: PathScheme,
                               sample=s.name, observed=sorted(have),
                               threshold=sorted(want)))
         elif s.ploidy is not None and len(sample_haps) != s.ploidy:
+            # A ploidy is a declaration of intent, not an explicit list: a
+            # mismatch here is worth flagging but is not the same contradiction
+            # as an explicit haplotypes list that disagrees with the graph.
             out.append(_f("VALIDATE.SAMPLES.HAPLOTYPES", Status.WARN,
-                          "E_HAPLOTYPE_COUNT_MISMATCH", lang,
+                          "W_HAPLOTYPE_COUNT_MISMATCH", lang,
                           sample=s.name, observed=len(sample_haps),
                           threshold=s.ploidy))
     return out

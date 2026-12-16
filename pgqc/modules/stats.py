@@ -19,12 +19,13 @@ like "nothing wrong".
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .. import gfastats
 from ..graphfmt import GBZ, ODGI, UNKNOWN, detect
 from ..i18n import render
 from ..metadata import Metadata
+from ..naming import PathScheme
 from ..status import Finding, ModuleResult, Status
 
 
@@ -311,6 +312,94 @@ def check_path_lengths(st: gfastats.GraphStats, graph_file: str, lang: str
     return out
 
 
+def check_path_matrix(st: gfastats.GraphStats, scheme: PathScheme, lang: str
+                      ) -> List[Finding]:
+    """Is every ``sample x hap x contig`` combination present exactly once?
+
+    A complete matrix is what makes per-sample comparisons meaningful: a missing
+    combination means one haplotype has no path on one contig, and a duplicated
+    one means two paths claim the same slot.  Both are warnings -- the graph is
+    still usable -- but they have to be visible, because a QC3 score for a
+    combination that is not there is meaningless.
+
+    Paths the naming scheme cannot attribute to a sample are counted separately
+    rather than folded into the matrix: they are a naming problem (already
+    reported by ``validate`` as ``W_NAMING_PARTIAL``), not a coverage gap.
+    """
+    out: List[Finding] = []
+    if not st.path_steps:
+        return out
+
+    cells: Dict[Tuple[str, str, str], List[str]] = {}
+    unattributed: List[str] = []
+    for name in sorted(st.path_steps):
+        if st.path_kind.get(name) == "W":
+            # A W line states its own fields (sample hap seqid), so the naming
+            # scheme is not applied to it -- same rule as paths.iter_gfa_paths.
+            f = name.split("#", 2)
+            sample, hap, contig = (f + ["", "", ""])[:3] if len(f) < 3 else f
+        else:
+            sample, hap, contig = scheme.split(name)
+        if not sample:
+            unattributed.append(name)
+            continue
+        cells.setdefault((sample, hap, contig), []).append(name)
+
+    if not cells:
+        # Every path failed to parse: this is the naming problem, not a matrix
+        # problem, and validate reports it as E_NAMING_NO_MATCH.
+        out.append(_plain(
+            "STATS.PATH.MATRIX", Status.NA,
+            f"none of the {st.n_paths} path name(s) could be attributed to a "
+            f"sample under the naming scheme, so coverage cannot be assessed",
+            observed=st.n_paths,
+            action="Check naming.scheme / naming.regex against the path names"))
+        return out
+
+    haps = {(s, h) for s, h, _ in cells}
+    contigs = {c for _, _, c in cells}
+    expected = len(haps) * len(contigs)
+
+    # A name repeated on several lines collapses into one cell here, so the
+    # duplicate has to come from the scanner's own count.
+    n_dup = st.n_duplicate_paths
+    if n_dup:
+        shown = ["%s#%s#%s" % k for k in sorted(cells)[:3]]
+        out.append(_f("STATS.PATH.MATRIX", Status.WARN,
+                      "W_PATH_MATRIX_DUPLICATE", lang,
+                      observed=n_dup, threshold=1,
+                      detail=f"{n_dup} path line(s) repeat a name that is already "
+                             f"defined, so two lines claim one "
+                             f"sample/hap/contig (e.g. {shown})"))
+    if len(cells) != expected:
+        missing = sorted(
+            f"{s}#{h}#{c}"
+            for (s, h) in sorted(haps) for c in sorted(contigs)
+            if (s, h, c) not in cells)
+        out.append(_f("STATS.PATH.MATRIX", Status.WARN,
+                      "W_PATH_MATRIX_INCOMPLETE", lang,
+                      observed=len(cells), threshold=expected,
+                      detail=f"{len(cells)} of {expected} sample/hap/contig "
+                             f"combination(s) are present "
+                             f"({len(haps)} haplotype(s) x {len(contigs)} "
+                             f"contig(s)); missing e.g. {missing[:5]}"))
+    if not n_dup and len(cells) == expected:
+        out.append(_plain(
+            "STATS.PATH.MATRIX", Status.PASS,
+            f"path coverage is complete: {len(haps)} haplotype(s) x "
+            f"{len(contigs)} contig(s) = {expected} path(s)"
+            + (f"; {len(unattributed)} path(s) could not be attributed to a "
+               f"sample" if unattributed else ""),
+            observed=len(cells), threshold=expected))
+    elif unattributed:
+        out.append(_plain(
+            "STATS.PATH.MATRIX", Status.WARN,
+            f"{len(unattributed)} path(s) could not be attributed to a sample "
+            f"and are excluded from the coverage matrix, e.g. "
+            f"{unattributed[:5]}", observed=len(unattributed)))
+    return out
+
+
 # ── entry point ─────────────────────────────────────────────────────────────
 
 def run(args, cfg: Dict[str, Any], logger, ckpt) -> ModuleResult:
@@ -339,6 +428,7 @@ def run(args, cfg: Dict[str, Any], logger, ckpt) -> ModuleResult:
     res.findings.extend(check_structure(st, lang))
     res.findings.extend(check_topology(st, cfg, lang))
     res.findings.extend(check_path_lengths(st, graph_file, lang))
+    res.findings.extend(check_path_matrix(st, md.scheme(), lang))
 
     res.metrics["scanned"] = True
     res.metrics["scanned_file"] = graph_file
