@@ -10,11 +10,9 @@ import pytest
 
 from pgqc import i18n
 
-_META_KEYS = {"meta", "status"}
-
 
 def _codes(lang):
-    return {k for k in i18n.load(lang) if k not in _META_KEYS}
+    return {k for k in i18n.load(lang) if k not in i18n.META_KEYS}
 
 
 def test_both_languages_load():
@@ -43,9 +41,82 @@ def test_no_code_leaks_into_the_meta_namespace():
     # A reason code accidentally named "status" would silently become metadata.
     for lang in i18n.LANGUAGES:
         data = i18n.load(lang)
-        for key in _META_KEYS:
+        for key in i18n.META_KEYS:
             assert key in data
         assert not any(k in data for k in ("Status", "STATUS"))
+
+
+def test_ui_labels_exist_in_both_languages():
+    """The report's own labels must be translatable, not English-only."""
+    en = i18n.load("en")["ui"]
+    zh = i18n.load("zh")["ui"]
+    assert set(en) == set(zh)
+    assert set(en["module_desc"]) == set(zh["module_desc"])
+    for key in en:
+        if isinstance(en[key], dict):
+            continue
+        assert en[key].strip() and zh[key].strip(), key
+    # A label the report asks for must exist, not fall back to the key name.
+    for key in ("report_title", "overall_status", "problems", "findings",
+                "col_status", "col_action", "pager_next", "lang_toggle"):
+        assert i18n.ui(key, "en") == en[key]
+        assert i18n.ui(key, "zh") == zh[key]
+    assert i18n.ui("module_desc.qc2", "en") == en["module_desc"]["qc2"]
+
+
+def test_ui_lookup_of_an_unknown_key_returns_the_key():
+    # A missing label must not take the report down.
+    assert i18n.ui("no.such.label", "en") == "no.such.label"
+    assert i18n.ui("no.such.label", "en", default="x") == "x"
+
+
+def test_text_for_keeps_the_callers_detail():
+    out = i18n.text_for("E_LENGTH_RATIO", "en", detail="the assembly looks diploid",
+                        sample="HG1", observed=1000, threshold=2000)
+    assert "the assembly looks diploid" in out["message"]
+    assert "1000" in out["message"] and "2000" in out["message"]
+    # a template that does take {detail} must not repeat it
+    once = i18n.text_for("E_HAPLOTYPE_TRUNCATED", "en", detail="exactly this")
+    assert once["message"].count("exactly this") == 1
+
+
+def test_text_for_fills_the_detail_placeholder_in_the_template():
+    # E_TAXID_MISMATCH's template takes {detail}: it must be substituted, not
+    # left as a literal token with the sentence appended after it
+    out = i18n.text_for("E_TAXID_MISMATCH", "en", detail="Homo sapiens",
+                        observed=9606)
+    assert "{detail}" not in out["message"]
+    assert out["message"].count("Homo sapiens") == 1
+    assert "9606" in out["message"]
+
+
+def test_no_code_leaves_a_literal_detail_token_when_a_detail_is_given():
+    """Every catalogue entry that takes {detail} must have it substituted."""
+    for lang in i18n.LANGUAGES:
+        for code in _codes(lang):
+            block = i18n.entry(code, lang)
+            if "{detail}" not in block["detail"]:
+                continue
+            # every placeholder the entry needs must be supplied, or the
+            # template is what leaves the token in place, not the detail
+            fields = {k: "x" for k in set(re.findall(r"\{(\w+)\}", block["detail"]))
+                      if k != "detail"}
+            out = i18n.text_for(code, lang, detail="the caller's sentence",
+                                **fields)
+            assert "{detail}" not in out["message"], f"{lang}/{code}"
+            assert "the caller's sentence" in out["message"], f"{lang}/{code}"
+
+
+def test_text_for_leaves_no_unfilled_placeholder_when_all_are_given():
+    out = i18n.text_for("E_LENGTH_RATIO", "en", sample="HG1", observed=1000,
+                        threshold=2000, detail="why")
+    for token in ("{sample}", "{observed}", "{threshold}", "{detail}"):
+        assert token not in out["message"]
+
+
+def test_text_for_without_a_code_keeps_the_detail():
+    out = i18n.text_for("", "en", detail="something real")
+    assert out["message"] == "something real"
 
 
 def test_reason_codes_are_sorted_and_unique():

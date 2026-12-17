@@ -1,9 +1,12 @@
-"""pgqc report generation (stage 5).
+"""pgqc report generation.
 
-Placeholder for the HTML and ``summary.json`` writers; the package is declared
-in ``pyproject.toml`` so the layout does not change when stage 5 lands.
+:mod:`summary` reads what the modules wrote and builds the aggregate
+``summary.json``; :mod:`html` renders the self-contained bilingual HTML.
+``pgqc.modules.report`` is the command that ties them to ``<outdir>``.
 """
 
 from __future__ import annotations
 
-__all__: list[str] = []
+from . import html, summary
+
+__all__ = ["html", "summary"]

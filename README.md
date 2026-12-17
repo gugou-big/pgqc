@@ -54,8 +54,8 @@ thread budget, distributed internally so jobs never oversubscribe), `--config`,
 
 ## Status
 
-**Stages 1–4 are implemented: the skeleton, `validate`, `prepare`, `stats` and
-the five QC modules `qc1`–`qc5`.** What exists today:
+**Stages 1–5 are implemented: the skeleton, `validate`, `prepare`, `stats`, the
+five QC modules `qc1`–`qc5`, and `report`.** What exists today:
 
 | Component | State |
 | :--- | :--- |
@@ -82,9 +82,10 @@ the five QC modules `qc1`–`qc5`.** What exists today:
 | `pgqc qc4` | genome size: per-sample haploid size against the taxon's accepted range from a genome-size table |
 | `pgqc qc5` | abnormally short sequences: paths below `qc5.short_threshold_bp` |
 | `pgqc submission` | GWH submission field catalogue, submission checks in `validate`, and `pgqc validate --emit-gwh-tsv` (38 columns) |
-| `pgqc cli` | every command parses, resolves its inputs and reports a plan (`--dry-run`) |
+| `pgqc report` | reads every `<outdir>/<module>/summary.json` and run record, then writes the aggregate `summary.json`, a self-contained bilingual `report.html` (inline CSS/JS, no CDN, paginated tables, FAIL in bold red, in-page zh/en toggle) and one `report.html` per module. A module that never ran is listed as not run rather than dropped; an unreadable result file is a FAIL, not an absence. Works from an output directory alone — no metadata needed |
+| `pgqc cli` | every command parses, resolves its inputs and reports a plan (`--dry-run`); `--resume` reuses a module only when its status, parameter hash and result file all still agree, and is wired to every command path |
 
-552 unit tests pass.
+599 unit tests pass.
 
 **What has and has not been run.** `validate` and `stats` are pure Python over
 GFA text and were exercised end to end, including on malformed graphs. `prepare`
@@ -105,8 +106,15 @@ tool is missing. **Not yet run here**: `vg`/`odgi`/`sourmash`/`KMC` steps,
 FCS-GX (`gx`, `run_gx`), `pysam`-dependent probe extraction, and anything against
 a real HPRC graph — those need the server.
 
-Stages 5–7 remain: the HTML report, the example dataset and smoke test, and the
-bilingual documentation.
+`report` was run end to end on a synthetic output directory containing FAIL,
+WARN, PASS, NA and not-run modules, plus a corrupt result file, in both
+languages. Its HTML was checked structurally (well-formed, no external
+reference, no unfilled placeholder) and its JavaScript was reviewed statically;
+**the toggle and the pager have not been exercised in a browser on this
+machine**, so they are the first thing to click after installing.
+
+Stages 6–7 remain: the example dataset and smoke test, and the bilingual
+documentation.
 
 The audit of the existing research code and the packaging design are in
 [`docs/design/`](docs/design/):

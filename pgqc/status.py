@@ -80,6 +80,11 @@ class Finding:
     ``message`` is an optional English fallback used when no catalogue entry
     exists.  ``observed`` and ``threshold`` are free-form so that a numeric
     check and a set-membership check can both be represented.
+
+    ``detail`` is the caller's own sentence, kept apart from ``message`` on
+    purpose: ``message`` is already rendered in one language, and a report that
+    has to render the same finding in the other language needs the inputs
+    (reason code, values, detail) rather than the finished text.
     """
 
     check_id: str
@@ -91,6 +96,7 @@ class Finding:
     action: str = ""
     evidence: Optional[str] = None
     scope: Dict[str, Any] = field(default_factory=dict)
+    detail: str = ""
 
     def __post_init__(self) -> None:
         if isinstance(self.status, str):
@@ -115,6 +121,7 @@ class Finding:
             action=d.get("action", ""),
             evidence=d.get("evidence"),
             scope=dict(d.get("scope") or {}),
+            detail=str(d.get("detail") or ""),
         )
 
     def __str__(self) -> str:

@@ -5,9 +5,10 @@ Each module receives ``(args, cfg, logger, ckpt)`` and returns a
 :data:`registry`, so a module is added by importing it here -- the CLI does not
 change.
 
-Only ``validate`` is wired so far.  Every other command still resolves to
-``None`` and therefore reports SKIPPED with exit code 4, which is deliberate: an
-empty result would exit 0 and read as a clean pass.
+Every command is wired: the QC modules ``qc1``-``qc5`` plus ``validate``,
+``prepare``, ``stats`` and ``report``.  A command with no entry in
+:data:`registry` resolves to ``None`` and reports SKIPPED with exit code 4,
+which is deliberate: an empty result would exit 0 and read as a clean pass.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from . import qc2 as _qc2
 from . import qc3 as _qc3
 from . import qc4 as _qc4
 from . import qc5 as _qc5
+from . import report as _report
 from . import stats as _stats
 from . import validate as _validate
 
@@ -34,6 +36,7 @@ registry: Dict[str, Callable[..., ModuleResult]] = {
     "qc3": _qc3.run,
     "qc4": _qc4.run,
     "qc5": _qc5.run,
+    "report": _report.run,
 }
 
 __all__ = ["registry", "ModuleResult"]

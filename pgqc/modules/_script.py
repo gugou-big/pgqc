@@ -72,24 +72,26 @@ def finding(check_id: str, status: Any, code: str, lang: str = "en",
     sentence the caller worked out -- the measured ratio, the offending path
     name, the reason a step was skipped -- would vanish and the user would read
     only a generic line.  It is appended instead, so no information is lost
-    whichever template the code uses.
+    whichever template the code uses (:func:`pgqc.i18n.text_for` owns that rule;
+    this is its module-side caller).
+
+    The raw ``detail`` is stored on the finding too, so the report can render
+    the same result in the other language instead of copying the finished text.
     """
-    from ..i18n import render
+    from ..i18n import text_for
     from ..status import Finding, Status
 
-    text = render(code, lang, **fields) if code else {}
-    message = text.get("detail", "")
-    detail = fields.get("detail")
-    if detail and str(detail) not in message:
-        message = f"{message} {detail}".strip() if message else str(detail)
+    text = text_for(code, lang, detail=fields.get("detail"), **{
+        k: v for k, v in fields.items() if k != "detail"})
     if isinstance(status, str):
         status = Status(status)
     return Finding(
         check_id=check_id, status=status, reason_code=code,
-        message=message, action=text.get("action", ""),
+        message=text["message"], action=text["action"],
         observed=fields.get("observed"), threshold=fields.get("threshold"),
         scope={k: v for k, v in fields.items()
                if k in ("sample", "hap", "contig")},
+        detail=str(fields.get("detail") or ""),
     )
 
 

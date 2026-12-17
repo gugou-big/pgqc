@@ -589,6 +589,39 @@ qc5:
 **HTML 要求**：自包含（内联 CSS/JS，无 CDN）；大表格前端分页；
 FAIL 项加粗红字；内置中英切换（读 `i18n/zh.yaml`、`i18n/en.yaml`）。
 
+**阶段 5 落地后的实现（与上文一致的部分不再重复）**：
+- 结构：`pgqc/report/summary.py`（读取 `<outdir>/<module>/summary.json` 与
+  `logs/<module>.run.json`，生成聚合 payload）+ `pgqc/report/html.py`（渲染）；
+  命令入口 `pgqc/modules/report.py`。`report` 不做检查、不重算任何结果。
+- **未运行的模块必须列出来，不能省略**：`pgqc run --until qc2` 之后 `qc3`
+  没有输出目录，若从报告里消失，一次不完整的运行看起来就像完成了。缺失的
+  期望模块各贡献一条 `REPORT.NOT_RUN.<MODULE>`（SKIPPED），因此总体状态不可能是
+  PASS、退出码为 4。`validate` 不算期望模块（`pgqc run` 本就不执行它）。
+- **读不出来的结果文件是 FAIL，不是「没有结果」**：无法解析的 `summary.json`
+  生成一条 `<MODULE>.RESULT` FAIL 并点名文件；否则一个静默缺失的模块就会凭空
+  造出「干净」的总体状态。
+- 报告的 `summary.json` 顶层字段：`pgqc_version`、`run`（物种/taxid/图/样本数/
+  outdir/lang）、`status`、`exit_code`、`complete`、`not_run`、`counts`、
+  `modules[]`、`problems[]`（FAIL/WARN，最严重在前）、`findings[]`、
+  `databases[]`（跨模块去重）、`run_records[]`。
+- 双语实现：每条 finding 按**另一种语言重新渲染**（用 `reason_code` + 实测值 +
+  `detail`），因此 `Finding` 把 `detail` 与成品 `message` 分开保存；
+  `pgqc.i18n.text_for()` 是唯一实现「detail 永不丢失」规则的地方，
+  模块侧 `_script.finding()` 与报告侧共用它。模板里填不上的占位符会让渲染结果
+  留下字面量 `{token}`，报告此时退回模块自己写的 `message`。
+- 分页：`report.max_table_rows`（或 `--max-table-rows`）为每页行数，行留在文档里、
+  JS 只切换显示；只有一页的表隐藏分页器。分页文案按语言整句给出
+  （en `Page {p} of {n}` / zh `第 {p} 页 / 共 {n} 页`），不做定序拼接。
+- 断点续跑补接：阶段 1 写好了 `Checkpoint` 但 CLI 从未调用 `start/finish`，
+  `--resume` 实际不生效；阶段 5 把每个命令路径都接到 `_run_and_record()`，
+  先写 `summary.json` 再记 `finish`，并把该文件登记为复用时要校验的产物。
+  模块抛异常时仍落一条 FAIL 结果（报告才能解释原因），但状态记 `failed`
+  而不是 `done`，`--resume` 会重跑。
+- `pgqc run` 在某个模块 FAIL 后停止后续 QC 模块，但**仍然写报告**（否则一次
+  部分运行没有任何汇总）；`--until` 之后没跑的模块在报告里显示为未运行。
+  `run` 打印的 payload 取自磁盘而不是本次调用，因此被 `--resume` 跳过的模块
+  仍出现在汇总里。
+
 **数据库版本**：报告必须记录每个库的版本/日期（FCS-GX db build-date、sylph 库版本、
 taxdump 日期、UniVec 版本）。
 
@@ -707,12 +740,13 @@ pgqc/
 └── .github/workflows/ci.yml
 ```
 
-> **现状（阶段 4 结束）与上图的差异**：`scripts/` 实际位于 `pgqc/scripts/`
+> **现状（阶段 5 结束）与上图的差异**：`scripts/` 实际位于 `pgqc/scripts/`
 > （以 `python -m pgqc.scripts.<name>` 调用），多出 `extract_from_action_report.py`，
 > 没有 `species_taxonomy.py`（物种分类由 `pgqc.taxonomy` 承担，该脚本未迁移）；
-> `report/` 目前只有空的 `__init__.py`（阶段 5）；`config/`、`data/example/`、
-> `environment.yml`、`Dockerfile`、`CITATION.cff`、`CHANGELOG.md` 尚未建立
-> （阶段 5–8）；`tests/` 现有 20 个文件 / 552 项测试。
+> `report/` 在阶段 5 已落地（`summary.py` + `html.py`），`pgqc/modules/report.py`
+> 是命令入口；`config/`、`data/example/`、`environment.yml`、`Dockerfile`、
+> `CITATION.cff`、`CHANGELOG.md` 尚未建立（阶段 6–8）；`tests/` 现有 22 个文件 /
+> 599 项测试。
 
 **为什么保留 `scripts/` 而不是全部重写成 Python 包**：`qc2_pan_fcs_report.py`（2,452 行）
 和 `qc2_vcf_to_fcs_gx_probes.py`（1,409 行）是经过真实数据验证的核心算法，

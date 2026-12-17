@@ -22,15 +22,22 @@ from . import config as config_mod
 from .checkpoint import Checkpoint
 from .logging import RunLogger
 from .status import (EXIT_ERROR, EXIT_OK, EXIT_SKIP, Finding, ModuleResult,
-                     Status, aggregate, exit_code)
+                     Status, exit_code)
 
 #: Pipeline order.  ``run`` executes these in sequence and invalidates
-#: everything downstream of a module whose parameters changed.
-PIPELINE = ["prepare", "stats", "qc4", "qc5", "qc1", "qc2", "qc3", "report"]
+#: everything downstream of a module whose parameters changed.  The list lives
+#: in :mod:`pgqc.report.summary` so the report and the CLI agree on which
+#: modules are expected; ``validate`` is a pre-flight that ``run`` does not
+#: execute, and ``report`` always runs last.
+from .report.summary import PIPELINE as _QC_MODULES
 
-#: Commands that need the metadata file.
+PIPELINE = list(_QC_MODULES) + ["report"]
+
+#: Commands that need the metadata file.  ``report`` is deliberately absent: it
+#: reads what the modules already wrote, so a report can be produced from an
+#: output directory alone.
 NEEDS_METADATA = {"validate", "prepare", "stats", "qc1", "qc2", "qc3", "qc4",
-                  "qc5", "report", "run"}
+                  "qc5", "run"}
 
 _EPILOG = """\
 exit codes:
@@ -147,12 +154,17 @@ def build_parser() -> argparse.ArgumentParser:
     # ── report ───────────────────────────────────────────────────────────
     s = sub.add_parser("report", help="aggregate HTML report + summary.json")
     _common(s)
+    s.add_argument("--max-table-rows", type=int, default=None, metavar="N",
+                   help="rows per page in the HTML tables (default: "
+                        "report.max_table_rows, 500)")
 
     # ── run ──────────────────────────────────────────────────────────────
     s = sub.add_parser("run", help="run the whole pipeline in order")
     _common(s)
     s.add_argument("--until", default="report", choices=PIPELINE,
-                   help="stop after this module (default: %(default)s)")
+                   help="stop after this module (default: %(default)s); the "
+                        "report is always written, and modules past this "
+                        "point are listed as not run")
     s.add_argument("--skip", action="append", default=[], metavar="MODULE",
                    help="module to skip (repeatable)")
 
@@ -196,6 +208,8 @@ def _resolve_config(args: argparse.Namespace,
         cfg["qc1"]["skip_taxids"] = [str(x) for x in args.skip_taxid]
     if getattr(args, "keep_fa", False):
         cfg["prepare"]["keep_fa"] = True
+    if getattr(args, "max_table_rows", None) is not None:
+        cfg["report"]["max_table_rows"] = int(args.max_table_rows)
     return cfg
 
 
@@ -360,6 +374,55 @@ def _run_module(module: str, args: argparse.Namespace, cfg: Dict[str, Any],
     return impl(args, cfg, logger, ckpt)
 
 
+def _run_and_record(module: str, args: argparse.Namespace,
+                    cfg: Dict[str, Any], logger: RunLogger, ckpt: Checkpoint,
+                    params: Dict[str, Any]) -> ModuleResult:
+    """Run one module, write its ``summary.json`` and record it in the state file.
+
+    Every command path goes through here, so a module's result file and its
+    checkpoint entry cannot disagree: the entry is written only after the result
+    file exists, and names that file as the output to verify on reuse.
+
+    A module that raises still gets a result file, holding one FAIL finding.  A
+    crash with no ``summary.json`` would be indistinguishable from "never ran"
+    in the report, and the user would lose the reason.
+
+    ``report`` is not checkpointed: it is cheap and must always reflect the
+    module results currently on disk, which are not part of its parameters.
+    """
+    if module == "report":
+        return _run_module(module, args, cfg, logger, ckpt)
+
+    outdir = os.path.abspath(args.outdir)
+    ckpt.start(module, params)
+    crashed = ""
+    try:
+        res = _run_module(module, args, cfg, logger, ckpt)
+    except Exception as exc:                           # noqa: BLE001
+        crashed = f"{type(exc).__name__}: {exc}"
+        logger.error("%s: %s: %s", module, type(exc).__name__, exc)
+        res = ModuleResult(module=module).add(Finding(
+            check_id=f"{module.upper()}.CRASH", status=Status.FAIL,
+            message=f"{module} raised {type(exc).__name__}: {exc}",
+            action="see the log for the traceback; re-run with --force"))
+
+    outputs: List[str] = []
+    if res.findings or res.metrics:
+        os.makedirs(os.path.join(outdir, module), exist_ok=True)
+        res.write_json(os.path.join(outdir, module, "summary.json"))
+        outputs.append(os.path.join(module, "summary.json"))
+    if crashed:
+        # The result file exists so the report can explain the failure, but the
+        # module is NOT done: --resume must rerun it, not skip a crash.
+        ckpt.fail(module, crashed)
+    elif not outputs:
+        # nothing was written, so nothing can be verified on reuse
+        ckpt.fail(module, "the module produced no result")
+    else:
+        ckpt.finish(module, outputs=outputs)
+    return res
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -416,41 +479,78 @@ def main(argv: Optional[List[str]] = None) -> int:
         return EXIT_OK
 
     if args.command == "run":
+        skipped = set(args.skip or [])
         modules = [m for m in PIPELINE
                    if PIPELINE.index(m) <= PIPELINE.index(args.until)
-                   and m not in set(args.skip or [])]
+                   and m not in skipped]
+        # ``report`` always runs, even with --until: a run that stops early
+        # still needs a summary of what it did, and the not-run modules are
+        # what makes the run visibly incomplete rather than silently partial.
+        if "report" not in skipped and "report" not in modules:
+            modules.append("report")
         logger.info("pipeline: %s", " -> ".join(modules))
-        results = []
         ckpt = Checkpoint(outdir)
+        try:
+            md = _load_metadata(args)
+        except Exception as exc:                       # metadata / config problems
+            logger.error("run: %s", exc)
+            logger.close(EXIT_ERROR)
+            return EXIT_ERROR
+        stopped_at = ""
         for module in modules:
-            if args.resume and ckpt.is_done(module, _module_params(module, cfg, _load_metadata(args))
-                                               if module in NEEDS_METADATA else None):
-                logger.info("%s: already done, skipping", module)
+            params = _module_params(module, cfg, md) if module in NEEDS_METADATA \
+                else {}
+            if args.resume and ckpt.is_done(module, params):
+                logger.info("%s: already done with matching parameters, skipping",
+                            module)
+                continue
+            if stopped_at:
+                # An earlier module failed.  Running the next QC module would
+                # spend hours on results that cannot change the verdict, but the
+                # report must still be written: without it the user gets no
+                # summary of what did run.  So the pipeline stops at the
+                # failure and jumps to the report.
+                if module == "report":
+                    logger.info("%s: writing the report for the partial run",
+                                module)
+                    _run_and_record(module, args, cfg, logger, ckpt, params)
                 continue
             logger.info("%s: starting", module)
-            res = _run_module(module, args, cfg, logger, ckpt)
-            results.append(res)
-            if res.status is Status.FAIL:
-                logger.warning("%s: FAIL, stopping the pipeline here", module)
-                break
-        payload = aggregate(results)
+            res = _run_and_record(module, args, cfg, logger, ckpt, params)
+            if res.status is Status.FAIL and module != "report":
+                stopped_at = module
+                logger.warning("%s: FAIL; remaining QC modules are not run "
+                               "(the report is still written)", module)
+        # The printed payload is built from what is on disk, not from the
+        # results of this invocation: a module skipped by --resume did not run
+        # now but its result is still part of the run, and a module that was
+        # never reached must show up as not run rather than vanish.  Every
+        # pipeline module is listed, including those past --until.
+        from .report import summary as summary_mod
+        entries, records = summary_mod.collect(
+            outdir, modules=[m for m in PIPELINE if m != "report"],
+            optional=["validate"])
+        payload = summary_mod.build_summary(entries, records,
+                                            {"outdir": outdir})
         _print_json(payload)
         logger.close(payload["exit_code"])
         return payload["exit_code"]
 
     ckpt = Checkpoint(outdir)
-    if args.resume and ckpt.is_done(args.command, plan.get("params")):
-        logger.info("%s: already done with matching parameters, skipping", args.command)
+    params = plan.get("params") or {}
+    if args.resume and ckpt.is_done(args.command, params):
+        logger.info("%s: already done with matching parameters, skipping",
+                    args.command)
         logger.close(EXIT_OK)
         return EXIT_OK
     if args.resume:
         logger.debug("%s: not reused: %s", args.command,
-                     ckpt.why_not_reused(args.command, plan.get("params")))
+                     ckpt.why_not_reused(args.command, params))
 
-    res = _run_module(args.command, args, cfg, logger, ckpt)
-    if res.findings or res.metrics:
-        os.makedirs(os.path.join(outdir, args.command), exist_ok=True)
-        res.write_json(os.path.join(outdir, args.command, "summary.json"))
+    res = _run_and_record(args.command, args, cfg, logger, ckpt, params)
+    if args.command == "report":
+        os.makedirs(os.path.join(outdir, "report"), exist_ok=True)
+        res.write_json(os.path.join(outdir, "report", "summary.json"))
     code = exit_code(f.status for f in res.findings)
     logger.info("%s: %s (exit %d)", args.command, res.status.value, code)
     logger.close(code)
