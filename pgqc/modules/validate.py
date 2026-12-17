@@ -609,7 +609,7 @@ def estimate_resources(md: Metadata, info: Any, cfg: Dict[str, Any], lang: str,
     return out, est
 
 
-# ── submission completeness (03-元信息规范 v2) ──────────────────────────────
+# ── submission completeness (spec v2) ───────────────────────────────────────
 
 #: build methods that put a reference backbone in the graph, which makes
 #: ``graph.reference.name`` mandatory.

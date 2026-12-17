@@ -282,12 +282,16 @@ def test_module_result_add_returns_self_for_chaining():
     assert len(r.findings) == 2
 
 
-def test_unimplemented_module_reports_skipped_not_a_clean_pass(tmp_path, md_file, capsys):
+def test_unimplemented_module_reports_skipped_not_a_clean_pass(tmp_path, md_file, capsys,
+                                                                 monkeypatch):
     """A module with no implementation must not look like a passing run.
 
     An empty result would give exit 0 and read as "nothing wrong"; the explicit
-    SKIPPED finding gives exit 4, which is what the design asks for.
+    SKIPPED finding gives exit 4, which is what the design asks for.  Every
+    module is wired now, so the gap is injected rather than borrowed.
     """
+    from pgqc import modules
+    monkeypatch.delitem(modules.registry, "qc2", raising=False)
     out = tmp_path / "out"
     code = cli.main(["qc2", "--metadata", md_file, "--outdir", str(out)])
     assert code == EXIT_SKIP
@@ -298,7 +302,10 @@ def test_unimplemented_module_reports_skipped_not_a_clean_pass(tmp_path, md_file
     assert data["findings"][0]["check_id"] == "QC2.NOT_IMPLEMENTED"
 
 
-def test_unimplemented_module_is_recorded_in_the_log(tmp_path, md_file, capsys):
+def test_unimplemented_module_is_recorded_in_the_log(tmp_path, md_file, capsys,
+                                                      monkeypatch):
+    from pgqc import modules
+    monkeypatch.delitem(modules.registry, "qc4", raising=False)
     out = tmp_path / "out"
     cli.main(["qc4", "--metadata", md_file, "--outdir", str(out)])
     capsys.readouterr()

@@ -102,7 +102,7 @@ class Metadata:
     unplaced_prefixes: List[str] = field(default_factory=list)
     samples_file: Optional[str] = None
 
-    # ── submission metadata (03-元信息规范 v2) ────────────────────────────
+    # ── submission metadata (spec v2) ────────────────────────────────────────
     # Declared by the submitter; not needed for the QC modules themselves, but
     # required for a GWH submission and checked by ``pgqc validate``.
     graph_file_md5: str = ""

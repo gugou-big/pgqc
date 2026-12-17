@@ -81,7 +81,7 @@ GWH_COLUMNS: Sequence[str] = (
 )
 
 #: Suffixes the template requires on the assembly name of haplotype-level data
-#: ("以 *.pri/*.alt/*.hap1-4/*.pat/*.mat 或编号结尾").
+#: haplotype submission names end with one of these suffixes (GWH convention)
 HAPLOTYPE_NAME_SUFFIXES: Sequence[str] = (
     ".pri", ".alt", ".hap1", ".hap2", ".hap3", ".hap4", ".pat", ".mat",
 )

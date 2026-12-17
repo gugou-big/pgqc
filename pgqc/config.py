@@ -93,7 +93,7 @@ DEFAULTS: Dict[str, Any] = {
         "vcf_score_warning_threshold": 0.05,
         "ref_check_tolerance_percent": 0.0,
         "provenance": {
-            "source": "documentation/docs/12-QC-v2设计方案.md §12.3",
+            "source": "design doc 02 §12.3 (QC v2 thresholds)",
             "dataset": "HPRC Minigraph-Cactus, human chr10",
             "date": "2026-11",
             "caveat": "draft thresholds; not validated on non-target populations",
@@ -109,10 +109,22 @@ DEFAULTS: Dict[str, Any] = {
         "merge_gap": 1000,
         "report_min_coverage": 0.5,
         "min_variant_overlap_bp": 1000,
+        # FCS-GX's division assertion, e.g. "anml:primates" for human.  It is
+        # species dependent and has no safe default; an empty value makes QC2
+        # report SKIPPED rather than assert a wrong division.
+        "gx_division": "",
+        # calibrated per-rank thresholds TSV (qc2_calibrate_thresholds output).
+        "thresholds": "",
+        # probe extraction: skip SNPs and require phased genotypes, as the
+        # validated pipeline ran it.
+        "skip_snps": True,
+        "require_phased": True,
         "adapter_match_mode": "exact",
         "adapter_tiers": "50:0.98,100:0.94,200:0.90",
+        "vector_min_hits": 5,
+        "vector_min_run": 0,
         "provenance": {
-            "source": "E:/261208/qc2_out/qc2_thresholds.tsv",
+            "source": "QC2 threshold panel run 261208 (qc2_thresholds.tsv)",
             "dataset": "HPRC chr10 + 12-species panel, 72 samples",
             "date": "2026-12-08",
             "caveat": "cross_order / within_order / within_family have no positive "

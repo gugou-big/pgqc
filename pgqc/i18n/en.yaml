@@ -405,7 +405,7 @@ W_PLOIDY_ASSUMED:
   detail: "Sample {sample}: ploidy not declared, assumed {observed}."
   action: "Set samples[].ploidy; a diploid sample assumed haploid halves the estimated genome size."
 
-# ── submission (03-元信息规范 v2) ──────────────────────────────────────────
+# ── submission (submission metadata spec v2) ───────────────────────────────
 E_SUBMISSION_FIELD_MISSING:
   title: A required submission field is missing
   detail: "{detail}"

@@ -54,8 +54,8 @@ thread budget, distributed internally so jobs never oversubscribe), `--config`,
 
 ## Status
 
-**Stages 1–3 are implemented: the skeleton, `validate`, `prepare` and `stats`.**
-What exists today:
+**Stages 1–4 are implemented: the skeleton, `validate`, `prepare`, `stats` and
+the five QC modules `qc1`–`qc5`.** What exists today:
 
 | Component | State |
 | :--- | :--- |
@@ -76,9 +76,15 @@ What exists today:
 | `pgqc validate` | species/taxid, graph format, path and naming rules, sample and haplotype agreement, reference path length against the reference FASTA, assemblies, the databases this run will actually read, and a resource estimate |
 | `pgqc stats` | GFA well-formedness (malformed records, links to unknown segments, unknown sequence lengths, mixed `P`/`W`, duplicate segments, duplicate path names, star sequences), the topological hard checks (isolated nodes, self-loop fraction, hub degree, no variation) — thresholds configurable — and path coverage (`sample × hap × contig` completeness and duplicates) |
 | `pgqc prepare` | P-line GFA, GBZ, ODGI, snarls + deconstruct VCF with an explicit reference prefix, the path table, and per-haplotype extraction that is **verified against the path table before anything consumes it**, then sketched. Writes a manifest of every product and every verification. `--rgfa-walks` appends externally built sample walks to a reconstructed rGFA |
+| `pgqc qc1` | species identity: reference containment, VCF allele scoring, contamination containment and sylph assignment, with per-database top-k and genus-level verdicts |
+| `pgqc qc2` | foreign contamination: FCS-GX probe pipeline (variant probes → align → taxify → interval report), merge fallback for reference-free graphs (capped at WARN), optional UniVec adapter/vector scan |
+| `pgqc qc3` | graph–assembly consistency: haplotype-vs-haplotype comparison, length-ratio gate, sourmash/KMC scoring, mismatch localisation |
+| `pgqc qc4` | genome size: per-sample haploid size against the taxon's accepted range from a genome-size table |
+| `pgqc qc5` | abnormally short sequences: paths below `qc5.short_threshold_bp` |
+| `pgqc submission` | GWH submission field catalogue, submission checks in `validate`, and `pgqc validate --emit-gwh-tsv` (38 columns) |
 | `pgqc cli` | every command parses, resolves its inputs and reports a plan (`--dry-run`) |
 
-385 unit tests pass.
+540 unit tests pass.
 
 **What has and has not been run.** `validate` and `stats` are pure Python over
 GFA text and were exercised end to end, including on malformed graphs. `prepare`
@@ -89,9 +95,18 @@ script that was validated on real data, but **the GBZ path (no `vg` on the build
 machine), ODGI detection, and behaviour on a real HPRC graph have not been
 executed yet** — that needs a machine with the tools and a real graph.
 
-The remaining QC modules (stages 4–6: `qc1`–`qc5`, `report`, docs) are **not
-implemented yet** — a module without an implementation returns exit code 4
-(`SKIPPED`) and says so in the log.
+`qc1`–`qc5` each drive algorithm scripts that were validated on real data; the
+algorithms themselves are unchanged (a thin wrapper maps parameters, checks the
+products and maps results to statuses). They were exercised where they can be
+exercised without the external tools: `qc3`'s length-ratio gate and identity
+checks, `qc4`/`qc5` end to end on a synthetic graph, `qc1`'s containment path on
+a synthetic signature, and every module's skip/NA/FAIL reason when a database or
+tool is missing. **Not yet run here**: `vg`/`odgi`/`sourmash`/`KMC` steps,
+FCS-GX (`gx`, `run_gx`), `pysam`-dependent probe extraction, and anything against
+a real HPRC graph — those need the server.
+
+Stages 5–7 remain: the HTML report, the example dataset and smoke test, and the
+bilingual documentation.
 
 The audit of the existing research code and the packaging design are in
 [`docs/design/`](docs/design/):
@@ -102,9 +117,12 @@ The audit of the existing research code and the packaging design are in
 - [`02-design.md`](docs/design/02-design.md) — command surface, metadata schema, format
   detection matrix, per-module design, status model, checkpointing, repository layout,
   and the stage-0 decisions (D1–D6).
+- [`03-submission-metadata.md`](docs/design/03-submission-metadata.md) — the GWH
+  batch-submission metadata spec (v2): field catalogue, required/conditional levels,
+  the 38-column export, and the submission reason codes.
 
-These two documents are written in Chinese; they are working design documents and have
-not been translated yet. The user-facing documentation will be bilingual (zh/en) as
+These design documents are written in Chinese; they are working design documents and
+have not been translated yet. The user-facing documentation will be bilingual (zh/en) as
 specified in the design.
 
 ## Install (development)
