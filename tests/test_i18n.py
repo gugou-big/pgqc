@@ -70,7 +70,7 @@ def test_expected_codes_from_the_design_are_present():
         "W_LOW_SENSITIVITY_MODE", "E_MERGE_MODE_REQUIRES_NO_REFERENCE",
         "NA_RANK_NOT_CALIBRATED", "CONTAM_CROSS_PHYLUM",
         # qc3 (design §5.5)
-        "E_LENGTH_RATIO", "NA_NO_ASSEMBLY", "NA_NO_GRAPH_PATHS",
+        "E_LENGTH_RATIO", "NA_NO_ASSEMBLY",
         # stats (design §5.2)
         "ISOLATED_NODES", "LOOP_FRACTION", "HUB_DEGREE",
         # qc4 / qc5

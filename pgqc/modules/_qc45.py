@@ -281,15 +281,16 @@ def run_qc45(args, cfg: Dict[str, Any], logger, ckpt, kind: str) -> ModuleResult
         members = groups[ploidy]
         skip = [n for n in every_sample if n not in set(members)]
         report_path = os.path.join(outdir, f"report_ploidy{ploidy}.txt")
-        text, err = _run_once(md, cfg, kind, gfa, line_type, db_path, ploidy,
-                              members, skip, report_path, logdir, args, res)
+        text, err, taxid_missing = _run_once(
+            md, cfg, kind, gfa, line_type, db_path, ploidy,
+            members, skip, report_path, logdir, args, res)
         if err is not None:
             findings.append(err)
             continue
         parsed = parse_report(text)
         reports[ploidy] = parsed
         findings.extend(_report_findings(parsed, cfg, kind, ploidy, lang,
-                                         check_id, report_path))
+                                         check_id, report_path, taxid_missing))
 
     res.findings.extend(findings)
     res.metrics["outdir"] = outdir
@@ -325,11 +326,14 @@ def _run_once(md: Metadata, cfg: Dict[str, Any], kind: str, gfa: str,
               line_type: str, db_path: str, ploidy: int,
               members: List[str], skip: List[str], report_path: str,
               logdir: str, args, res: ModuleResult
-              ) -> Tuple[str, Optional[Finding]]:
+              ) -> Tuple[str, Optional[Finding], bool]:
     """One invocation of the script for one ploidy group.
 
-    Returns ``(report text, None)`` on success, or ``("", finding)`` when the
-    script could not produce a report.
+    Returns ``(report text, None, taxid_missing)`` on success, or
+    ``("", finding, False)`` when the script could not produce a report.
+    ``taxid_missing`` is true when the script reported that the taxid has no
+    record in the genome-size table (it then switches the check off and the
+    report reads "no sample was checked").
     """
     check_id = "QC4" if kind == "genome" else "QC5"
     lang = cfg.get("report", {}).get("lang", "en")
@@ -350,16 +354,18 @@ def _run_once(md: Metadata, cfg: Dict[str, Any], kind: str, gfa: str,
                            outputs=[report_path], check=False)
     except Exception as exc:                        # noqa: BLE001
         return "", _f(check_id, Status.FAIL, "E_TOOL_FAILED", lang,
-                      observed="qc45_genome_size_check", detail=str(exc))
+                      observed="qc45_genome_size_check", detail=str(exc)), False
 
     if run.returncode != 0 or not os.path.exists(report_path):
         tail = run.stderr.strip().splitlines()[-3:]
         return "", _f(check_id, Status.FAIL, "E_TOOL_FAILED", lang,
                       observed="qc45_genome_size_check",
-                      detail=f"exit {run.returncode}: {' | '.join(tail)}")
+                      detail=f"exit {run.returncode}: {' | '.join(tail)}"), False
 
     with open(report_path, "r", encoding="utf-8", errors="replace") as fh:
-        return fh.read(), None
+        text = fh.read()
+    taxid_missing = "not found in the database" in (run.stdout or "")
+    return text, None, taxid_missing
 
 
 def _fmt_bp(value: Any) -> str:
@@ -386,7 +392,8 @@ def _threshold_text(value: Any) -> str:
 
 def _report_findings(parsed: Dict[str, Any], cfg: Dict[str, Any], kind: str,
                      ploidy: int, lang: str, check_id: str,
-                     report_path: str) -> List[Finding]:
+                     report_path: str, taxid_missing: bool = False
+                     ) -> List[Finding]:
     """Map one report onto findings."""
     out: List[Finding] = []
     header = parsed.get("header", {})
@@ -420,12 +427,17 @@ def _report_findings(parsed: Dict[str, Any], cfg: Dict[str, Any], kind: str,
     n_normal = counts.get("genome size normal", 0)
     allowed = _range_text(header.get("Allowed range", ""))
 
+    if taxid_missing:
+        # the script switched the genome-size check off because the taxid has
+        # no record; the report then carries no counts
+        return [_f(
+            f"{check_id}.GENOME", Status.NA, "NA_GENOME_SIZE_DB", lang,
+            observed=header.get("Taxid", ""))]
+
     if "Reference data" in header and "not found" in header["Reference data"]:
-        out.append(_plain(
-            f"{check_id}.GENOME", Status.NA,
-            f"the genome-size table has no record for taxid {header.get('Taxid', '')}",
-            action="Add the taxon to the genome-size table, or skip QC4"))
-        return out
+        return [_f(
+            f"{check_id}.GENOME", Status.NA, "NA_GENOME_SIZE_DB", lang,
+            observed=header.get("Taxid", ""))]
 
     if n_abnormal:
         for row in parsed.get("abnormal", []):

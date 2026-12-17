@@ -45,7 +45,7 @@ pgqc qc5        abnormally short sequences
 pgqc report     aggregate report (HTML + summary.json)
 pgqc run        run the whole pipeline in order
 pgqc db         database management (list / download / check / info)
-pgqc util       helpers (annotate-bed / compare-samples / clip)
+pgqc util       helpers (formats / annotate-bed / compare-samples / clip)
 ```
 
 All commands share `--metadata`, `--outdir`, `--tmpdir`, `--threads` (a single total
@@ -76,7 +76,7 @@ the five QC modules `qc1`–`qc5`.** What exists today:
 | `pgqc validate` | species/taxid, graph format, path and naming rules, sample and haplotype agreement, reference path length against the reference FASTA, assemblies, the databases this run will actually read, and a resource estimate |
 | `pgqc stats` | GFA well-formedness (malformed records, links to unknown segments, unknown sequence lengths, mixed `P`/`W`, duplicate segments, duplicate path names, star sequences), the topological hard checks (isolated nodes, self-loop fraction, hub degree, no variation) — thresholds configurable — and path coverage (`sample × hap × contig` completeness and duplicates) |
 | `pgqc prepare` | P-line GFA, GBZ, ODGI, snarls + deconstruct VCF with an explicit reference prefix, the path table, and per-haplotype extraction that is **verified against the path table before anything consumes it**, then sketched. Writes a manifest of every product and every verification. `--rgfa-walks` appends externally built sample walks to a reconstructed rGFA |
-| `pgqc qc1` | species identity: reference containment, VCF allele scoring, contamination containment and sylph assignment, with per-database top-k and genus-level verdicts |
+| `pgqc qc1` | species identity: reference containment, VCF allele scoring, contamination containment and sylph assignment — per-database top-k, genus-level identification ranked by abundance (ANI only as a tie-breaker) |
 | `pgqc qc2` | foreign contamination: FCS-GX probe pipeline (variant probes → align → taxify → interval report), merge fallback for reference-free graphs (capped at WARN), optional UniVec adapter/vector scan |
 | `pgqc qc3` | graph–assembly consistency: haplotype-vs-haplotype comparison, length-ratio gate, sourmash/KMC scoring, mismatch localisation |
 | `pgqc qc4` | genome size: per-sample haploid size against the taxon's accepted range from a genome-size table |
@@ -84,7 +84,7 @@ the five QC modules `qc1`–`qc5`.** What exists today:
 | `pgqc submission` | GWH submission field catalogue, submission checks in `validate`, and `pgqc validate --emit-gwh-tsv` (38 columns) |
 | `pgqc cli` | every command parses, resolves its inputs and reports a plan (`--dry-run`) |
 
-540 unit tests pass.
+552 unit tests pass.
 
 **What has and has not been run.** `validate` and `stats` are pure Python over
 GFA text and were exercised end to end, including on malformed graphs. `prepare`
@@ -135,8 +135,9 @@ python -m pytest tests/ -q
 ```
 
 External tools (vg, odgi, bcftools, samtools, sourmash, sylph, kmc, FCS-GX) are only
-needed by the QC modules, which are not wired yet. `pgqc db list` shows what each
-database is for and how large it is.
+needed by `prepare` and `qc1`–`qc5`; a missing tool is reported as SKIPPED with its
+name instead of crashing. `pgqc db list` shows what each database is for and how large
+it is.
 
 ## Data requirements
 

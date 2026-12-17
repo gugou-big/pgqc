@@ -34,6 +34,22 @@ DEFAULTS: Dict[str, Any] = {
         "tmpdir": "",
         "keep_intermediate": False,
     },
+    # Executable name or absolute path of each external tool.  The modules fall
+    # back to the bare name when a key is absent, so a cluster only has to list
+    # the tools that are not plain executables on PATH.
+    "tools": {
+        "vg": "vg",
+        "odgi": "odgi",
+        "sourmash": "sourmash",
+        "sylph": "sylph",
+        "samtools": "samtools",
+        "kmc": "kmc",
+        "kmc_tools": "kmc_tools",
+        "bgzip": "bgzip",
+        "tabix": "tabix",
+        "gx": "gx",
+        "run_gx": "run_gx",
+    },
     "databases": {
         "taxdump": "",
         "sylph_gtdb": "",

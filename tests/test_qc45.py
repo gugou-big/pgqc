@@ -211,6 +211,7 @@ def test_taxon_absent_from_the_table_is_na(tmp_path):
         "10090\t100\t200\t150\t5\treported\n"))
     fs = _by(res, "QC4.GENOME")
     assert fs[0].status is Status.NA
+    assert fs[0].reason_code == "NA_GENOME_SIZE_DB"
 
 
 def test_no_gfa_is_skipped(tmp_path):

@@ -251,11 +251,6 @@ E_PATH_LENGTH_MISMATCH:
   action: GFA 内容不一致，请重建或修复。
 
 # ── qc1 ─────────────────────────────────────────────────────────────────────
-SPECIES_MISMATCH:
-  title: 归属属与声明物种不一致
-  detail: "样本 {sample}：sylph 报告 '{observed}'，声明的属为 '{threshold}'。"
-  action: 请核查样本身份与参考数据库。
-
 CONTAINMENT_LOW:
   title: 对外部参考的包含度偏低
   detail: "样本 {sample}：包含度 {observed}，阈值 {threshold}。"
@@ -337,11 +332,6 @@ NA_NO_ASSEMBLY:
   title: 未声明组装
   detail: "QC3 用于比较图与线性组装，本次未提供组装。"
   action: 在元数据中补充 assembly 条目即可启用本项检查。
-
-NA_NO_GRAPH_PATHS:
-  title: 图中没有可用路径
-  detail: "QC3 需要该样本在图中的路径，但无法解析到。"
-  action: 参见文档中关于 rGFA 的章节。
 
 W_GRAPH_ASM_BORDERLINE:
   title: 图与组装的包含度低于通过阈值

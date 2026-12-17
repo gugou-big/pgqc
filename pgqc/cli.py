@@ -4,8 +4,9 @@ One subcommand per quality-control point, plus ``run`` for the whole pipeline.
 Shared options are attached to every subcommand rather than only to the parser
 root, so ``pgqc qc2 --threads 8`` works as well as ``pgqc --threads 8 qc2``.
 
-Stage 1 delivers the skeleton: every command parses, resolves its inputs and
-reports what it *would* do.  The QC modules are wired in stage 4.
+Stage 1 delivered the skeleton; stages 2-4 wired the modules in, so every
+command parses, resolves its inputs and runs its checks.  ``report`` is still
+a stub until stage 5.
 """
 
 from __future__ import annotations
@@ -331,7 +332,7 @@ def _cmd_util(args: argparse.Namespace) -> int:
             return EXIT_ERROR
         _print_json(graphfmt.detect(args.rest[0]).to_dict())
         return EXIT_OK
-    print(f"util {args.action}: not implemented yet (stage 4)", file=sys.stderr)
+    print(f"util {args.action}: not implemented", file=sys.stderr)
     return EXIT_SKIP
 
 
@@ -349,7 +350,7 @@ def _run_module(module: str, args: argparse.Namespace, cfg: Dict[str, Any],
         registry = {}
     impl = registry.get(module)
     if impl is None:
-        logger.warning("%s: no implementation wired yet (stage 1 skeleton)", module)
+        logger.warning("%s: no module registered for this command", module)
         return ModuleResult(module=module).add(Finding(
             check_id=f"{module.upper()}.NOT_IMPLEMENTED",
             status=Status.SKIPPED,

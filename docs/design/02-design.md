@@ -367,15 +367,23 @@ stats:
 
 **参数**：
 - `--skip-taxid`：跳过的 TaxID 白名单
-- `--top-k`：每库返回 top-k（默认 2）
+- `--top-k`：每库返回 top-k（默认 5；实测 sylph 多数样本只返回 1 个命中，加大 k 基本不改变结果）
 - `--rank-level`：判定层级，默认 `genus`（需求已确认属级）
 - `--scaled`：sketch 缩放，默认 30000
+- `--ani-tiebreak`：abundance 排第一，只有两个 taxon 丰度差在 ±1 个百分点以内才用 ANI 破平
+  （默认 1.0；0 恢复纯 abundance 排序）。**不按 ANI 主排**：ANI 是相似度不是含量，且会在 100 饱和
+  （261206 profiles 里 0.0148% 的人类 trace ANI=100 压过 99.985% 的酵母 ANI=98.05）。
 
 **判定**：
 | 指标 | PASS | WARN | FAIL |
 | :--- | :---: | :---: | :---: |
 | containment | ≥ 0.95 | 0.80–0.95 | < 0.80 |
-| sylph top-1 属 | == 目标属 | — | ≠ 目标属 |
+| sylph 外来属 | 能给出任一属（识别） | — | 无法分配（unassigned） |
+
+> 与上表原草案的差异（阶段 4 落地后修订）：`qc1_sylph_assign` 在排序前已把**目标物种自身**的
+> 命中移除，因此报告给出的是"外来序列的属"——属于**识别**，不做「top-1 属 == 目标属」的
+> 样本身份核对（验证过的流水线从不做该比较）。模块在 findings 里以 `QC1.SPECIES.NOTE`
+> 说明这一点。
 
 阈值来源：`documentation/docs/12-QC-v2设计方案.md` §12.3（草案，待标定）。
 **必须写进配置文件的 `provenance` 字段**，并在报告里提示"该阈值在非目标人群上未验证"。
@@ -383,9 +391,11 @@ stats:
 **属级判定的取舍（审计 §4.5）**：报告同时给出种级 top-1 作为 INFO，不参与判定；
 文档写明"种级误标不会被检出"。
 
-**sketch 规模**（审计 §4.6）：默认要求 sketch 大小 n ≥ 100,000（scaled≈30,000 对应
-3 Gb 基因组）。若实际样本长度不足，按 `n ≳ 100 / (f·(1−f))` 反推并在报告给出
-"本样本仅 n 个 hash，可分辨的最小外来占比为 f"。
+**sketch 规模**（审计 §4.6）：默认要求 sketch 大小 `n ≥ 2,000`（`qc1.min_sketch_size`；
+scaled=30,000 下对应约 60 Mb 样本）。依据：p=0.95 时 95% CI 半宽 `1.96·sqrt(p(1−p)/n)` 在
+n=2,000 为 0.0096，低于「5% 污染(0.95) vs 干净(1.00)」之间 0.01 的间隔。原草案写 100,000
+（对应 3 Gb 基因组）在任何 QC1 样本上都达不到，仅作为告警常量存在，已作废。
+若实际样本长度不足，报告里给出实测 hash 数并据此说明可分辨的最小外来占比。
 
 ### 5.4 `qc2` 外源污染检测
 
@@ -471,6 +481,12 @@ FCS-GX 能给出的覆盖度估计越不稳定，且 probe 总数（计算量）
 - 实测：cross_kingdom 下果蝇 10 样本全部 recall 0（总体 0.5836）；
   cross_phylum 下总体 0.8664、precision 0.9978
 - 报告必须显示本次使用的 `--min-rank` 与 `--exclude-divisions`
+- `qc2.gx_division`（FCS-GX 的 division，`run_gx --tax-id` 路径需要它）：**默认留空，按
+  `species.taxid` 自动推导**，顺序为
+  `gx 库的 <db>.blast_div.tsv.gz` → `taxdump nodes.dmp/division.dmp`（仅无歧义项）
+  → FCS-GX 的 `blast_names_mapping.tsv`（或 `qc2.gx_blast_names_map` 指定的路径）；
+  也可以显式写值（如 `anml:primates`）覆盖。推导失败时 QC2 记 SKIPPED 并说明原因，
+  metrics 里的 `gx_division_source` 记录来源链。
 
 **阈值**：`config/thresholds.yaml`，内容来自 `E:\261208\qc2_out\qc2_thresholds.tsv`，
 逐档位记录 `min_length / min_coverage / min_score / min_variant_overlap_bp` 与标定来源。
@@ -691,6 +707,13 @@ pgqc/
 └── .github/workflows/ci.yml
 ```
 
+> **现状（阶段 4 结束）与上图的差异**：`scripts/` 实际位于 `pgqc/scripts/`
+> （以 `python -m pgqc.scripts.<name>` 调用），多出 `extract_from_action_report.py`，
+> 没有 `species_taxonomy.py`（物种分类由 `pgqc.taxonomy` 承担，该脚本未迁移）；
+> `report/` 目前只有空的 `__init__.py`（阶段 5）；`config/`、`data/example/`、
+> `environment.yml`、`Dockerfile`、`CITATION.cff`、`CHANGELOG.md` 尚未建立
+> （阶段 5–8）；`tests/` 现有 20 个文件 / 552 项测试。
+
 **为什么保留 `scripts/` 而不是全部重写成 Python 包**：`qc2_pan_fcs_report.py`（2,452 行）
 和 `qc2_vcf_to_fcs_gx_probes.py`（1,409 行）是经过真实数据验证的核心算法，
 重写风险远大于收益。封装层的职责是"给它们一个稳定的 CLI 契约 + 统一输入输出 +
@@ -720,6 +743,10 @@ pgqc/
 
 **许可证待核查**：fcs-gx、vg、odgi、sylph、sourmash、kmc 的许可证与 pgqc 许可证的
 兼容性需要在写 LICENSE 前逐个确认（审计遗留项）。
+
+**工具路径**：以上可执行文件默认取 `PATH` 上的同名命令，可在配置的 `tools:` 段里
+逐个改（键为 `vg / odgi / sourmash / sylph / samtools / kmc / kmc_tools / bgzip /
+tabix / gx / run_gx`，值为命令名或绝对路径）。
 
 ---
 

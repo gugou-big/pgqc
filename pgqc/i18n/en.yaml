@@ -252,11 +252,6 @@ E_PATH_LENGTH_MISMATCH:
   action: The GFA is inconsistent; rebuild or repair it.
 
 # ── qc1 ─────────────────────────────────────────────────────────────────────
-SPECIES_MISMATCH:
-  title: Top genus differs from the declared species
-  detail: "Sample {sample}: sylph reports '{observed}', the declared genus is '{threshold}'."
-  action: Check the sample identity and the reference database.
-
 CONTAINMENT_LOW:
   title: Containment against the external reference is low
   detail: "Sample {sample}: containment {observed}, threshold {threshold}."
@@ -338,11 +333,6 @@ NA_NO_ASSEMBLY:
   title: No assembly declared
   detail: "QC3 compares the graph against linear assemblies; none were provided."
   action: Add assembly entries to the metadata to enable this check.
-
-NA_NO_GRAPH_PATHS:
-  title: Graph has no usable paths
-  detail: "QC3 needs graph paths for the sample; none could be resolved."
-  action: See the rGFA section of the documentation.
 
 W_GRAPH_ASM_BORDERLINE:
   title: Graph and assembly containment is below the pass threshold
