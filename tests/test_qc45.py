@@ -50,7 +50,8 @@ P\tHG2#1#chr1\ts3\t*
 """
 
 
-def _project(tmp_path, gfa=None, sizes=SIZES, samples=None, taxid=9606):
+def _project(tmp_path, gfa=None, sizes=SIZES, samples=None, taxid=9606,
+             reference=None):
     d = str(tmp_path)
     os.makedirs(d, exist_ok=True)
     gfa_path = os.path.join(d, "g.gfa")
@@ -70,7 +71,10 @@ def _project(tmp_path, gfa=None, sizes=SIZES, samples=None, taxid=9606):
     md = os.path.join(d, "meta.yaml")
     with open(md, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("schema_version: 1\nspecies:\n  name: Homo sapiens\n"
-                 f"  taxid: {taxid}\ngraph:\n  file: g.gfa\nsamples:\n")
+                 f"  taxid: {taxid}\ngraph:\n  file: g.gfa\n")
+        if reference:
+            fh.write(f"  reference:\n    name: {reference}\n")
+        fh.write("samples:\n")
         for s in (samples if samples is not None else [
                 {"name": "HG1", "ploidy": 2, "haplotypes": ["1", "2"]},
                 {"name": "HG2", "ploidy": 1, "haplotypes": ["1"]}]):
@@ -184,6 +188,43 @@ def test_undeclared_ploidy_is_reported(tmp_path):
                      samples=[{"name": "HG1", "haplotypes": ["1", "2"]}])
     warn = [f for f in res.findings if f.reason_code == "W_PLOIDY_ASSUMED"]
     assert warn and warn[0].status is Status.WARN
+
+
+def test_the_reference_path_is_not_counted_as_a_sample(tmp_path):
+    """A declared reference must not contribute to the genome size or to QC5.
+
+    The reference path is in the graph like any other path, so without an
+    explicit skip it lands in whichever ploidy group it happens to match and is
+    summed into that group's genome size.  Here HG1 is the only sample (two
+    200 bp paths, 200 bp per haploid copy, in range); counting the reference's
+    400 bp would make it 400 bp per copy and push it out of range.
+    """
+    gfa = ("H\tVN:Z:1.0\n"
+           "S\ts1\t{s1}\n"
+           "S\ts2\t{s2}\n"
+           "P\tCHM13#0#chr1\ts1\t*\n"          # reference: 400 bp
+           "P\tHG1#1#chr1\ts2\t*\n"            # sample: 200 bp
+           "P\tHG1#2#chr1\ts2\t*\n")
+    md, out, db = _project(
+        tmp_path, gfa=gfa.format(s1="A" * 400, s2="C" * 200),
+        sizes=("#taxid\tmin\tmax\texpected\tn\tmethod\n"
+               "9606\t150\t250\t200\t10\treported\n"),
+        samples=[{"name": "HG1", "ploidy": 2, "haplotypes": ["1", "2"]}],
+        reference="CHM13")
+    res = Q4.run(_Args(md, out), _cfg(db), _Log(), None)
+    with open(os.path.join(out, "qc4", "report_ploidy2.txt"),
+              encoding="utf-8") as fh:
+        text = fh.read()
+    assert "Skipped samples: 1 (CHM13)" in text, text
+    assert "CHM13" not in _section_body(text), text
+    fs = _by(res, "QC4.GENOME")
+    assert [f.status for f in fs] == [Status.PASS], [f.message for f in fs]
+
+
+def _section_body(report_text):
+    """The report without its "Skipped samples" header line."""
+    return "\n".join(line for line in report_text.splitlines()
+                     if not line.startswith("Skipped samples:"))
 
 
 def test_missing_genome_db_is_skipped(tmp_path):

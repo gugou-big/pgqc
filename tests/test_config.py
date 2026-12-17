@@ -65,6 +65,73 @@ def test_load_rejects_a_non_mapping(tmp_path):
         C.load(str(p), apply_env=False)
 
 
+# ── relative paths in a config file ─────────────────────────────────────────
+
+def test_relative_paths_resolve_against_the_config_file(tmp_path):
+    """A config that ships with a dataset must work from any directory."""
+    sub = tmp_path / "ds"
+    sub.mkdir()
+    p = sub / "cfg.yaml"
+    p.write_text("databases:\n  taxdump: taxdump\n"
+                 "qc4:\n  genome_size_db:\n    tsv: sizes.tsv\n",
+                 encoding="utf-8")
+    cfg = C.load(str(p), apply_env=False)
+    assert cfg["databases"]["taxdump"] == os.path.join(str(sub), "taxdump")
+    assert cfg["qc4"]["genome_size_db"]["tsv"] == os.path.join(str(sub),
+                                                                "sizes.tsv")
+
+
+def test_absolute_paths_are_left_untouched(tmp_path):
+    p = tmp_path / "cfg.yaml"
+    p.write_text("databases:\n  fcs_gx: /db/all.gxi\n", encoding="utf-8")
+    cfg = C.load(str(p), apply_env=False)
+    assert cfg["databases"]["fcs_gx"] == "/db/all.gxi"
+
+
+def test_a_windows_path_stays_absolute_on_every_platform(tmp_path):
+    # os.path.isabs() answers for the running platform only; a drive path read
+    # on Linux must not be joined onto the config directory.
+    p = tmp_path / "cfg.yaml"
+    p.write_text("databases:\n  fcs_gx: C:/db/all.gxi\n", encoding="utf-8")
+    cfg = C.load(str(p), apply_env=False)
+    assert cfg["databases"]["fcs_gx"] == "C:/db/all.gxi"
+
+
+def test_empty_and_missing_path_settings_are_not_touched(tmp_path):
+    p = tmp_path / "cfg.yaml"
+    p.write_text("databases:\n  taxdump: ''\n", encoding="utf-8")
+    cfg = C.load(str(p), apply_env=False)
+    assert cfg["databases"]["taxdump"] == ""
+    assert cfg["databases"]["sylph_viral"] == ""       # untouched default
+
+
+def test_only_path_keys_are_resolved(tmp_path):
+    # a tool name and a command-line string are not paths
+    p = tmp_path / "cfg.yaml"
+    p.write_text("tools:\n  vg: vg\nqc2:\n  mode: probe\n", encoding="utf-8")
+    cfg = C.load(str(p), apply_env=False)
+    assert cfg["tools"]["vg"] == "vg"
+    assert cfg["qc2"]["mode"] == "probe"
+
+
+def test_every_path_key_exists_in_the_defaults():
+    # a key the defaults do not define could never be set by a user file
+    for dotted in C.PATH_KEYS:
+        node = C.DEFAULTS
+        for part in dotted.split("."):
+            assert isinstance(node, dict) and part in node, dotted
+            node = node[part]
+
+
+def test_an_environment_override_is_taken_as_written(tmp_path, monkeypatch):
+    # the caller's environment is explicit; it is not joined onto the config dir
+    p = tmp_path / "cfg.yaml"
+    p.write_text("databases:\n  taxdump: taxdump\n", encoding="utf-8")
+    monkeypatch.setenv("PGQC_DATABASES_TAXDUMP", "elsewhere")
+    cfg = C.load(str(p))
+    assert cfg["databases"]["taxdump"] == "elsewhere"
+
+
 def test_get_walks_dotted_paths():
     cfg = C.load(None, apply_env=False)
     assert C.get(cfg, "qc2.min_rank") == "cross_phylum"

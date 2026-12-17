@@ -276,10 +276,17 @@ def run_qc45(args, cfg: Dict[str, Any], logger, ckpt, kind: str) -> ModuleResult
     findings: List[Finding] = []
     reports: Dict[str, Any] = {}
     every_sample = [s.name for s in md.samples]
+    # The reference is not a sample being quality-checked, so its paths must not
+    # contribute to QC4's genome size or to QC5's short-path list.  The script
+    # reads a P-line sample as "sample" and a W-line sample as "sample#hap", so
+    # the spelling that matters is the one matching the line type.
+    reference = md.reference_name or ""
+    skip_reference = [reference if line_type == "P" else f"{reference}#0"] \
+        if reference else []
 
     for ploidy in sorted(groups):
         members = groups[ploidy]
-        skip = [n for n in every_sample if n not in set(members)]
+        skip = [n for n in every_sample if n not in set(members)] + skip_reference
         report_path = os.path.join(outdir, f"report_ploidy{ploidy}.txt")
         text, err, taxid_missing = _run_once(
             md, cfg, kind, gfa, line_type, db_path, ploidy,

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 try:
@@ -316,8 +317,86 @@ def _warn_env_collisions(cfg: Dict[str, Any], prefix: str) -> None:
         seen[var] = path
 
 
+#: Config keys whose value is a filesystem path.  A relative value is resolved
+#: against the directory holding the config file (see :func:`load`), which is
+#: what lets a self-contained dataset ship its own config: ``databases.taxdump:
+#: taxdump`` means "next to this file", wherever the run happens to be launched
+#: from.  Keys that are *not* listed are never rewritten, so a command name or
+#: a URL in a string setting is left alone.
+PATH_KEYS = frozenset({
+    "databases.taxdump",
+    "databases.sylph_gtdb",
+    "databases.sylph_euk",
+    "databases.sylph_viral",
+    "databases.fcs_gx",
+    "databases.univec",
+    "databases.genome_size",
+    "qc1.reference_fasta",
+    "qc1.taxonomy_gtdb",
+    "qc1.taxonomy_euk",
+    "qc1.taxonomy_viral",
+    "qc2.thresholds",
+    "qc2.gx_blast_names_map",
+    "qc3.alias_map",
+    "qc4.genome_size_db.tsv",
+})
+
+
+def _is_any_absolute(path: str) -> bool:
+    """True for a path that is absolute on *either* POSIX or Windows.
+
+    ``os.path.isabs`` answers for the running platform only, and the two
+    disagree: on POSIX ``C:/db/gx`` is relative, and since Python 3.13
+    ``ntpath.isabs("/db/gx")`` is False as well (a single leading slash is
+    drive-relative, not absolute).  A config written on one machine is routinely
+    read on the other, so delegating would silently join ``/db/gx`` onto the
+    config directory and produce a path that exists nowhere.
+
+    The rule is spelled out so the answer does not depend on the host:
+
+    * leading ``/`` or ``\\``    POSIX absolute (and Windows drive-relative)
+    * ``X:\\`` / ``X:/``          Windows drive-absolute
+    * leading ``\\\\``            UNC share
+    """
+    if path[:1] in ("/", "\\"):
+        return True
+    return bool(re.match(r"^[A-Za-z]:[\\/]", path))
+
+
+def resolve_paths(cfg: Dict[str, Any], base: str) -> Dict[str, Any]:
+    """Make every :data:`PATH_KEYS` value absolute, relative to ``base``.
+
+    Only relative values are rewritten; an absolute path is left exactly as
+    written, so a config that already names real locations is unchanged.
+    """
+    if not base:
+        return cfg
+    for dotted in PATH_KEYS:
+        path = dotted.split(".")
+        node: Any = cfg
+        for part in path[:-1]:
+            if not isinstance(node, dict) or part not in node:
+                node = None
+                break
+            node = node[part]
+        if not isinstance(node, dict):
+            continue
+        value = node.get(path[-1])
+        if not isinstance(value, str) or not value.strip():
+            continue
+        if _is_any_absolute(value):
+            continue
+        node[path[-1]] = os.path.normpath(os.path.join(base, value))
+    return cfg
+
+
 def load(path: Optional[str] = None, apply_env: bool = True) -> Dict[str, Any]:
-    """Load the configuration: defaults, then ``path``, then environment."""
+    """Load the configuration: defaults, then ``path``, then environment.
+
+    Relative paths in ``path`` are resolved against the directory holding that
+    file, before the environment is applied: an environment override is an
+    explicit value from the caller's own environment and is taken as written.
+    """
     cfg = copy.deepcopy(DEFAULTS)
     if path:
         with open(path, "r", encoding="utf-8") as fh:
@@ -325,6 +404,7 @@ def load(path: Optional[str] = None, apply_env: bool = True) -> Dict[str, Any]:
         if not isinstance(user, dict):
             raise ValueError(f"{path}: top level must be a mapping")
         cfg = deep_merge(cfg, user)
+        cfg = resolve_paths(cfg, os.path.dirname(os.path.abspath(path)))
     if apply_env:
         cfg = env_overrides(cfg)
     return cfg
