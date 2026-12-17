@@ -142,10 +142,24 @@ pgqc init                 # writes pgqc-metadata.yaml and pgqc-config.yaml
 python -m pytest tests/ -q
 ```
 
-External tools (vg, odgi, bcftools, samtools, sourmash, sylph, kmc, FCS-GX) are only
-needed by `prepare` and `qc1`–`qc5`; a missing tool is reported as SKIPPED with its
-name instead of crashing. `pgqc db list` shows what each database is for and how large
-it is.
+Python dependencies: `PyYAML` and `numpy` always, plus `pysam` for QC1's variant
+score and QC2's probe extraction (`pip install -e ".[all]"`). The HTML report is
+self-contained and needs no plotting library.
+
+External tools are only needed by `prepare` and `qc1`–`qc3`; a missing tool is
+reported as SKIPPED with its name instead of crashing. `stats`, `qc4`, `qc5` and
+`report` need no external tool at all. Which module needs which:
+
+| module | external tools |
+| :--- | :--- |
+| `prepare` | `vg`, `odgi`, `bgzip`, `tabix`, `sourmash` |
+| `stats` | none |
+| `qc1` | `vg`, `samtools`, `sourmash`, `sylph` |
+| `qc2` | `vg`, `samtools`, `gx`, `run_gx` |
+| `qc3` | `vg`, `samtools`, `sourmash`, `kmc`, `kmc_tools` |
+| `qc4`, `qc5`, `report` | none |
+
+`pgqc db list` shows what each database is for and how large it is.
 
 ## Data requirements
 

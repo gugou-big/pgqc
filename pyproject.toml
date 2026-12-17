@@ -22,7 +22,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-report = ["matplotlib>=3.7"]
+# pysam is imported at module level by two migrated scripts
+# (qc1_vcf_score, qc2_vcf_to_fcs_gx_probes).  Without it those two steps
+# report SKIPPED rather than crashing, but QC1's variant score and QC2's
+# probe extraction cannot run at all, so it is an extra rather than a hard
+# dependency: a user who only runs stats/qc4/qc5/report does not need it.
+vcf = ["pysam>=0.22"]
+# Everything needed for a real run: the full dependency set, including the
+# optional one.  This is what the deployment guide asks to install.
+all = ["pysam>=0.22"]
 dev = ["pytest>=7.4"]
 
 [project.scripts]
