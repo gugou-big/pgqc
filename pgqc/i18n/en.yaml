@@ -400,6 +400,11 @@ NA_GENOME_SIZE_DB:
   detail: "The genome size database has no entry for taxid {observed}."
   action: Supply the entry or skip QC4.
 
+W_PLOIDY_ASSUMED:
+  title: Sample declares no ploidy, so the genome-size check assumed one
+  detail: "Sample {sample}: ploidy not declared, assumed {observed}."
+  action: "Set samples[].ploidy; a diploid sample assumed haploid halves the estimated genome size."
+
 # ── submission (03-元信息规范 v2) ──────────────────────────────────────────
 E_SUBMISSION_FIELD_MISSING:
   title: A required submission field is missing

@@ -399,6 +399,11 @@ NA_GENOME_SIZE_DB:
   detail: "基因组大小数据库中没有 TaxID {observed} 的记录。"
   action: 请补充该记录，或跳过 QC4。
 
+W_PLOIDY_ASSUMED:
+  title: 样本未声明倍性，基因组大小检查按 1 处理
+  detail: "样本 {sample}：未声明倍性，假定为 {observed}。"
+  action: "请设置 samples[].ploidy；二倍体样本按单倍体处理会使估计的基因组大小减半。"
+
 # ── submission（03-元信息规范 v2）─────────────────────────────────────────
 E_SUBMISSION_FIELD_MISSING:
   title: 缺少必填的提交字段
