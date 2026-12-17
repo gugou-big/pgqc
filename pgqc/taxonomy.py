@@ -105,6 +105,52 @@ class Taxonomy:
         self._load_names()
         return self
 
+    def _division_id(self, taxid: int) -> Optional[int]:
+        """NCBI division id of one taxid (``nodes.dmp`` field 5)."""
+        path = self._path("nodes.dmp")
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = _split_dmp(line)
+                if len(parts) < 5:
+                    continue
+                try:
+                    if int(parts[0]) == int(taxid):
+                        return int(parts[4])
+                except ValueError:
+                    continue
+        return None
+
+    def _division_name(self, division_id: int) -> Optional[str]:
+        """``division.dmp`` id -> name (e.g. 5 -> ``Primates``)."""
+        path = self._path("division.dmp")
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = _split_dmp(line)
+                if len(parts) < 3:
+                    continue
+                try:
+                    if int(parts[0]) == int(division_id):
+                        return parts[2]
+                except ValueError:
+                    continue
+        return None
+
+    def division(self, taxid: int) -> Optional[str]:
+        """NCBI division name of ``taxid`` (e.g. ``Primates``), or None.
+
+        ``nodes.dmp`` carries the division id (field 5) and ``division.dmp``
+        maps it to a name.  The two files are streamed, so this works without
+        loading the whole node table.
+        """
+        div_id = self._division_id(taxid)
+        if div_id is None:
+            return None
+        return self._division_name(div_id)
+
     def _load_names(self) -> None:
         if self._names_loaded:
             return

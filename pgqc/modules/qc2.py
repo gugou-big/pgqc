@@ -62,6 +62,149 @@ def _plain(check_id: str, status: Status, message: str, observed: Any = None,
     return S.plain(check_id, status, message, observed, threshold, action)
 
 
+#: NCBI division name (lower-cased) -> FCS-GX ``blast-div`` name.  Only the
+#: divisions whose NCBI name maps without ambiguity are listed: "plants and
+#: fungi" and "invertebrates" lump groups that FCS-GX keeps apart, so guessing
+#: would assert the wrong division.  The authoritative source is the gx
+#: database's own ``blast_div`` table, tried first.
+_NCBI_DIVISION_TO_BLAST_DIV = {
+    "primates": "primates",
+    "rodents": "rodents",
+    "mammals": "mammals",
+    "vertebrates": "vertebrates",
+    "bacteria": "bacteria",
+    "viruses": "viruses",
+}
+
+#: blast-div -> gx-div fallback, a subset of FCS-GX's blast_names_mapping.tsv.
+#: Used only when that table cannot be found next to the gx install or db.
+_BLAST_DIV_TO_GX_DIV = {
+    "primates": "anml:primates",
+    "rodents": "anml:rodents",
+    "mammals": "anml:mammals",
+    "vertebrates": "anml:vertebrates",
+    "insects": "anml:insects",
+    "fishes": "anml:fishes",
+    "birds": "anml:birds",
+    "reptiles": "anml:reptiles",
+    "amphibians": "anml:amphibians",
+    "nematodes": "anml:nematodes",
+    "molluscs": "anml:molluscs",
+    "bacteria": "prok:bacteria",
+    "viruses": "virs:viruses",
+    "fungi": "fung:fungi",
+    "plants": "plnt:plants",
+}
+
+
+def _blast_div_table(gx_db: str) -> Optional[str]:
+    """Path of the gx database's ``<name>.blast_div.tsv.gz``, if present."""
+    if not gx_db:
+        return None
+    cand = (gx_db[:-4] if gx_db.endswith(".gxi") else gx_db) + ".blast_div.tsv.gz"
+    return cand if os.path.exists(cand) else None
+
+
+def _lookup_blast_div(gx_db: str, taxid: int) -> Optional[str]:
+    """``taxid -> blast-div`` from the table that ships with the gx database."""
+    path = _blast_div_table(gx_db)
+    if path is None:
+        return None
+    try:
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith(f"{taxid}\t"):
+                    parts = line.rstrip("\n").split("\t")
+                    if len(parts) >= 2 and parts[1]:
+                        return parts[1]
+    except OSError:
+        return None
+    return None
+
+
+def _blast_map_files(cfg: Dict[str, Any], tools: Dict[str, str],
+                     gx_db: str) -> List[str]:
+    """Candidate paths of FCS-GX's ``blast_names_mapping.tsv``."""
+    out: List[str] = []
+    explicit = str(cfg.get("qc2", {}).get("gx_blast_names_map") or "")
+    if explicit:
+        out.append(explicit)
+    exe = shutil.which(tools.get("gx", "gx")) if tools.get("gx") else None
+    if exe:
+        out.append(os.path.join(os.path.dirname(os.path.abspath(exe)),
+                                "blast_names_mapping.tsv"))
+    if gx_db:
+        out.append(os.path.join(os.path.dirname(os.path.abspath(gx_db)),
+                                "blast_names_mapping.tsv"))
+    return out
+
+
+def _map_blast_to_gx(blast_div: str, cfg: Dict[str, Any], tools: Dict[str, str],
+                     gx_db: str) -> Tuple[str, str]:
+    """blast-div -> gx-div, through the FCS-GX table when it is available."""
+    for path in _blast_map_files(cfg, tools, gx_db):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if line.startswith("#"):
+                        continue
+                    parts = line.rstrip("\n").split("\t")
+                    if len(parts) >= 2 and parts[0] == blast_div:
+                        return parts[1], "blast_names_mapping.tsv"
+        except OSError:
+            continue
+    gx_div = _BLAST_DIV_TO_GX_DIV.get(blast_div)
+    if gx_div:
+        return gx_div, "built-in fallback table"
+    return "", ""
+
+
+def _resolve_gx_division(cfg: Dict[str, Any], md: Metadata,
+                         tools: Optional[Dict[str, str]] = None
+                         ) -> Tuple[str, str]:
+    """The FCS-GX division for the declared species, and where it came from.
+
+    ``qc2.gx_division`` wins when set.  Otherwise the division is derived the
+    same way ``run_gx`` derives it from ``--tax-id``: taxid -> blast-div from
+    the gx database's ``*.blast_div.tsv.gz`` (or, failing that, from the NCBI
+    taxdump's ``nodes.dmp``/``division.dmp``), then blast-div -> gx-div
+    through FCS-GX's ``blast_names_mapping.tsv``.
+
+    Returns ``("", reason)`` when the division cannot be determined, so the
+    caller can report SKIPPED rather than assert a wrong direction.
+    """
+    q2 = cfg.get("qc2", {})
+    explicit = str(q2.get("gx_division") or "").strip()
+    if explicit:
+        return explicit, "config qc2.gx_division"
+    if md.taxid is None:
+        return "", "the metadata declares no species.taxid"
+    taxid = int(md.taxid)
+    tools = tools or _tools(cfg)
+    gx_db = str(cfg.get("databases", {}).get("fcs_gx") or "")
+
+    blast_div = _lookup_blast_div(gx_db, taxid)
+    source = "gx db blast_div table"
+    if not blast_div:
+        taxdump = str(cfg.get("databases", {}).get("taxdump") or "")
+        if taxdump:
+            try:
+                from ..taxonomy import Taxonomy
+                name = Taxonomy(taxdump).division(taxid)
+            except Exception:
+                name = None
+            if name:
+                blast_div = _NCBI_DIVISION_TO_BLAST_DIV.get(name.strip().lower())
+                source = f"taxdump division '{name}'"
+    if not blast_div:
+        return "", (f"taxid {taxid} has no FCS-GX division "
+                    f"(set qc2.gx_division explicitly)")
+    gx_div, how = _map_blast_to_gx(blast_div, cfg, tools, gx_db)
+    if not gx_div:
+        return "", f"blast-div '{blast_div}' has no gx-div mapping"
+    return gx_div, f"{source} -> blast-div '{blast_div}' -> {how}"
+
+
 def _tools(cfg: Dict[str, Any]) -> Dict[str, str]:
     tools = cfg.get("tools", {})
     return {
@@ -296,12 +439,14 @@ def _step_gx(md: Metadata, cfg: Dict[str, Any], probes_fa: str, outdir: str,
                                   "not configured or does not exist"))
         return None
 
-    division = str(q2.get("gx_division") or "")
+    division, div_source = _resolve_gx_division(cfg, md, tools)
     if not division:
         findings.append(_plain(
             check, Status.SKIPPED,
-            "qc2.gx_division is not set, so gx taxify cannot assert a division",
-            observed="", action=f"Set {_DIV_HINT}"))
+            "the FCS-GX division could not be derived for this species: "
+            + div_source,
+            observed=div_source,
+            action=f"Set {_DIV_HINT}"))
         return None
 
     hits = os.path.join(outdir, "gx_hits.tsv")
@@ -670,6 +815,8 @@ def run(args, cfg: Dict[str, Any], logger, ckpt) -> ModuleResult:
     findings: List[Finding] = []
     mode = _decide_mode(md, q2, findings, lang)
     res.metrics["mode"] = mode or "refused"
+    div, div_source = _resolve_gx_division(cfg, md, tools)
+    res.metrics["gx_division"] = {"value": div, "source": div_source}
 
     if mode is None:
         res.findings.extend(findings)

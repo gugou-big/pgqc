@@ -328,3 +328,130 @@ def test_merge_guard_ignores_an_explicit_reference_name(tmp_path):
     os.remove(os.path.join(str(tmp_path), "ref.fa"))
     res = Q2.run(_args(md, out), _cfg(mode="merge"), None, None)
     assert "E_MERGE_MODE_REQUIRES_NO_REFERENCE" in _codes(res)
+
+
+# ── gx_division derived from the species ────────────────────────────────────
+
+TAXDUMP_NODES = (
+    "1\t|\t1\t|\tno rank\t|\t\t|\t8\t|\t0\t|\t0\t|\t0\t|\t0\t|\t0\t|\t\t|\t\t|\t\t|\t\t|\n"
+    "9606\t|\t9605\t|\tspecies\t|\t\t|\t5\t|\t0\t|\t1\t|\t0\t|\t1\t|\t0\t|\t0\t|\t\t|\t\t|\t\t|\t\t|\n"
+    "10090\t|\t10088\t|\tspecies\t|\t\t|\t6\t|\t0\t|\t1\t|\t0\t|\t1\t|\t0\t|\t0\t|\t\t|\t\t|\t\t|\t\t|\n"
+)
+TAXDUMP_DIV = (
+    "5\t|\tPRI\t|\tPrimates\t|\t \t|\n"
+    "6\t|\tROD\t|\tRodents\t|\t \t|\n"
+    "4\t|\tPLN\t|\tPlants and Fungi\t|\t \t|\n"
+)
+
+
+def _taxdump(d):
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "nodes.dmp"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(TAXDUMP_NODES)
+    with open(os.path.join(d, "names.dmp"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("9606\t|\tHomo sapiens\t|\t\t|\tscientific name\t|\n")
+    with open(os.path.join(d, "division.dmp"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(TAXDUMP_DIV)
+    return d
+
+
+def test_division_is_read_from_the_taxdump(tmp_path):
+    from pgqc.taxonomy import Taxonomy
+    d = _taxdump(str(tmp_path / "td"))
+    tax = Taxonomy(d)
+    assert tax.division(9606) == "Primates"
+    assert tax.division(10090) == "Rodents"
+    assert tax.division(424242) is None
+
+
+def test_blast_div_table_is_read_next_to_the_gx_db(tmp_path):
+    db = os.path.join(str(tmp_path), "all.gxi")
+    with open(db, "wb") as fh:
+        fh.write(b"")
+    with gzip.open(os.path.join(str(tmp_path), "all.blast_div.tsv.gz"), "wt",
+                   encoding="utf-8", newline="\n") as fh:
+        fh.write("9606\tprimates\n10090\trodents\n")
+    assert Q2._lookup_blast_div(db, 9606) == "primates"
+    assert Q2._lookup_blast_div(db, 10090) == "rodents"
+    assert Q2._lookup_blast_div(db, 562) is None
+
+
+def test_blast_div_maps_through_the_gx_table(tmp_path):
+    p = os.path.join(str(tmp_path), "blast_names_mapping.tsv")
+    with open(p, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("#BLAST-div\tGX-div\nprimates\tanml:primates\n")
+    cfg = _cfg()
+    cfg["qc2"]["gx_blast_names_map"] = p
+    gx, how = Q2._map_blast_to_gx("primates", cfg, {"gx": "gx"}, "")
+    assert gx == "anml:primates"
+    assert how == "blast_names_mapping.tsv"
+
+
+def test_blast_div_falls_back_to_the_builtin_table(tmp_path):
+    cfg = _cfg()
+    cfg["qc2"]["gx_blast_names_map"] = os.path.join(str(tmp_path), "nope.tsv")
+    gx, how = Q2._map_blast_to_gx("rodents", cfg, {"gx": "nope"}, "")
+    assert gx == "anml:rodents"
+    assert "built-in" in how
+
+
+def test_division_from_gx_db_table_wins(tmp_path):
+    db = os.path.join(str(tmp_path), "all.gxi")
+    with open(db, "wb") as fh:
+        fh.write(b"")
+    with gzip.open(os.path.join(str(tmp_path), "all.blast_div.tsv.gz"), "wt",
+                   encoding="utf-8", newline="\n") as fh:
+        fh.write("9606\tprimates\n")
+    md, out = _project(tmp_path, vcf=True)
+    from pgqc.metadata import load as load_metadata
+    cfg = _cfg()
+    cfg["databases"]["fcs_gx"] = db
+    div, src = Q2._resolve_gx_division(cfg, load_metadata(md), {"gx": "nope"})
+    assert div == "anml:primates"
+    assert "gx db" in src
+
+
+def test_division_falls_back_to_the_taxdump(tmp_path):
+    md, out = _project(tmp_path, vcf=True)
+    from pgqc.metadata import load as load_metadata
+    td = _taxdump(str(tmp_path / "td"))
+    cfg = _cfg()
+    cfg["databases"]["taxdump"] = td
+    div, src = Q2._resolve_gx_division(cfg, load_metadata(md), {"gx": "nope"})
+    assert div == "anml:primates"
+    assert "taxdump" in src
+
+
+def test_explicit_gx_division_wins(tmp_path):
+    md, out = _project(tmp_path, vcf=True)
+    from pgqc.metadata import load as load_metadata
+    cfg = _cfg(gx_division="anml:rodents")
+    div, src = Q2._resolve_gx_division(cfg, load_metadata(md), {"gx": "nope"})
+    assert div == "anml:rodents"
+    assert src == "config qc2.gx_division"
+
+
+def test_unmapped_division_is_reported_not_guessed(tmp_path):
+    # taxid 9606 with a taxdump that has no Primates division
+    md, out = _project(tmp_path, vcf=True)
+    from pgqc.metadata import load as load_metadata
+    d = str(tmp_path / "td2")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "nodes.dmp"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("9606\t|\t9605\t|\tspecies\t|\t\t|\t4\t|\t0\t|\t1\t|\t0\t|\t1\t|\t0\t|\t0\t|\t\t|\t\t|\t\t|\t\t|\n")
+    with open(os.path.join(d, "division.dmp"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("4\t|\tPLN\t|\tPlants and Fungi\t|\t \t|\n")
+    cfg = _cfg()
+    cfg["databases"]["taxdump"] = d
+    div, src = Q2._resolve_gx_division(cfg, load_metadata(md), {"gx": "nope"})
+    assert div == ""
+    assert "taxid 9606" in src
+
+
+def test_run_records_the_derived_division_in_metrics(tmp_path):
+    md, out = _project(tmp_path, vcf=True)
+    td = _taxdump(str(tmp_path / "td"))
+    cfg = _cfg()
+    cfg["databases"]["taxdump"] = td
+    res = Q2.run(_args(md, out), cfg, None, None)
+    assert res.metrics["gx_division"]["value"] == "anml:primates"

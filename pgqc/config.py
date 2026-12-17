@@ -109,10 +109,14 @@ DEFAULTS: Dict[str, Any] = {
         "merge_gap": 1000,
         "report_min_coverage": 0.5,
         "min_variant_overlap_bp": 1000,
-        # FCS-GX's division assertion, e.g. "anml:primates" for human.  It is
-        # species dependent and has no safe default; an empty value makes QC2
-        # report SKIPPED rather than assert a wrong division.
+        # FCS-GX's division assertion.  Empty means: derive it from
+        # species.taxid the way run_gx derives it from --tax-id (the gx
+        # database's blast_div table -> blast_names_mapping.tsv); set it here
+        # to override, e.g. "anml:primates" for human.
         "gx_division": "",
+        # Path of FCS-GX's blast_names_mapping.tsv when it is not next to the
+        # gx binary or the gx database.
+        "gx_blast_names_map": "",
         # calibrated per-rank thresholds TSV (qc2_calibrate_thresholds output).
         "thresholds": "",
         # probe extraction: skip SNPs and require phased genotypes, as the
