@@ -343,6 +343,46 @@ NA_NO_GRAPH_PATHS:
   detail: "QC3 需要该样本在图中的路径，但无法解析到。"
   action: 参见文档中关于 rGFA 的章节。
 
+W_GRAPH_ASM_BORDERLINE:
+  title: 图与组装的包含度低于通过阈值
+  detail: "样本 {sample}：包含度 {observed}，通过阈值 {threshold}。"
+  action: 处于边界，请运行精确 k-mer 比较并检查差异区间。
+
+W_LENGTH_RATIO_DIPLOID_SUSPECT:
+  title: 组装明显长于图中的单倍体
+  detail: "样本 {sample}：长度比 {observed}，超过 {threshold} 即属可疑。"
+  action: 合并或二倍体组装会呈现此特征；请确认该组装只含此单倍体。
+
+W_HAPLOTYPE_NAME_MISMATCH:
+  title: 组装与声明的单倍体不符
+  detail: "{detail}"
+  action: 请确认 samples[].assembly 中的组装确属该样本与该单倍体。
+
+E_DIFF_KMERS_TOO_MANY:
+  title: k-mer 差集过大，无法定位
+  detail: "样本 {sample}：约 {observed} 个差异 k-mer，上限 {threshold}。"
+  action: 图与组装并非同一序列集合；请把 QC3 指向构建该图所用的组装版本。
+
+W_SOURMASH_MISSING_FALLBACK:
+  title: 缺少 sourmash，引擎已回退到精确 k-mer
+  detail: "{detail}"
+  action: 安装 sourmash 可获得全局得分；回退方案会对每个样本做定位，更慢。
+
+NA_NO_LOCALIZATION:
+  title: 未计算差异区间
+  detail: "{detail}"
+  action: 若需要区间，请使用 --score-engine hybrid 或 kmc。
+
+E_INPUT_MISMATCH:
+  title: 图与组装几乎没有共同序列
+  detail: "样本 {sample}：包含度 {observed}，低于 {threshold} 的错配阈值。"
+  action: 请确认两侧是同一样本、同一单倍体、同一组装版本。
+
+E_CONTIG_PAIRING_FAILED:
+  title: 无法将图路径与组装 contig 配对
+  detail: "{detail}"
+  action: 请把 QC3 指向构建该图所用的组装版本，或提供 qc3.alias_map。
+
 # ── qc4 / qc5 ───────────────────────────────────────────────────────────────
 E_GENOME_SIZE:
   title: 基因组大小超出可接受范围

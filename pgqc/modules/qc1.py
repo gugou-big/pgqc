@@ -40,14 +40,12 @@ from __future__ import annotations
 
 import os
 import random
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .. import db as db_mod
 from .. import fasta as fasta_mod
 from .. import runner
-from ..i18n import render
 from ..metadata import Metadata
-from ..naming import make_stem
 from ..status import Finding, ModuleResult, Status
 from . import _script as S
 
@@ -66,21 +64,12 @@ _VCF_STATUSES = ("PASS", "WARNING", "N/A")
 
 def _f(check_id: str, status: Status, code: str, lang: str = "en",
        **fields: Any) -> Finding:
-    text = render(code, lang, **fields) if code else {}
-    return Finding(
-        check_id=check_id, status=status, reason_code=code,
-        message=text.get("detail", ""), action=text.get("action", ""),
-        observed=fields.get("observed"), threshold=fields.get("threshold"),
-        scope={k: v for k, v in fields.items()
-               if k in ("sample", "hap", "contig")},
-    )
+    return S.finding(check_id, status, code, lang, **fields)
 
 
 def _plain(check_id: str, status: Status, message: str, observed: Any = None,
            threshold: Any = None, action: str = "") -> Finding:
-    return Finding(check_id=check_id, status=status, reason_code="",
-                   message=message, observed=observed, threshold=threshold,
-                   action=action)
+    return S.plain(check_id, status, message, observed, threshold, action)
 
 
 def _tools(cfg: Dict[str, Any]) -> Dict[str, str]:
@@ -505,64 +494,6 @@ def _step_containment(md: Metadata, cfg: Dict[str, Any], outdir: str,
 
 # ── step 4: what is the foreign sequence? ───────────────────────────────────
 
-def _paths_by_stem(outdir_root: str) -> Dict[str, Tuple[List[str], int, bool]]:
-    """``{stem: (path names, expected bp, has_known_length)}`` from paths.tsv."""
-    path = S.product_path(outdir_root, "paths.tsv")
-    if path is None:
-        return {}
-    header, rows = S.read_tsv(path)
-    if not rows:
-        return {}
-    out: Dict[str, Tuple[List[str], int, bool]] = {}
-    for row in rows:
-        sample, hap = row.get("sample", ""), row.get("hap", "")
-        name = row.get("path", "")
-        if not sample or not hap or not name or hap == "0":
-            continue
-        stem = make_stem(sample, hap)
-        names, bp, known = out.get(stem, ([], 0, True))
-        names = names + [name]
-        length = S.as_int(row.get("length"))
-        if length is None or length < 0:
-            known = False
-        else:
-            bp += length
-        out[stem] = (names, bp, known)
-    return out
-
-
-def _extract_haplotype(gbz: str, stem: str, names: Sequence[str], out_fa: str,
-                       expected_bp: int, known: bool, logdir: str, vg: str
-                       ) -> Optional[str]:
-    """Re-extract one haplotype from the GBZ and verify it against the path table.
-
-    ``prepare`` deletes the FASTA after sketching (a whole-genome set is tens of
-    GB), but sylph needs the sequence.  The re-extracted file is checked the same
-    way ``prepare`` checks its own: a file that disagrees with the path table is
-    not handed to sylph.
-    """
-    listing = out_fa + ".paths.txt"
-    with open(listing, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("\n".join(names) + "\n")
-    part = out_fa + ".part"
-    try:
-        runner.run([vg, "paths", "-x", gbz, "-F", "-p", listing],
-                   logdir=logdir, label=f"vg_paths_F_{stem}", inputs=[gbz],
-                   outputs=[part], stdout_path=part)
-    except runner.ToolError:
-        return None
-    if not os.path.exists(part) or os.path.getsize(part) == 0:
-        return None
-    os.replace(part, out_fa)
-
-    if known:
-        got = fasta_mod.contig_lengths(out_fa, prefer_index=False)
-        got_bp = sum(got[0].values())
-        if got_bp != expected_bp:
-            os.replace(out_fa, out_fa + ".mismatch")
-            return None
-    return out_fa
-
 
 def _sylph_smoke(sylph: str, db: str, tag: str, outdir: str, logdir: str,
                  threads: int) -> Optional[str]:
@@ -671,7 +602,7 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
     os.makedirs(gather, exist_ok=True)
     os.makedirs(reextract, exist_ok=True)
 
-    by_stem = _paths_by_stem(outdir_root)
+    by_stem = S.paths_by_stem(outdir_root)
     ref_lower = md.reference_name.lower() if md.reference_name else ""
     keep_fa = bool(cfg.get("resources", {}).get("keep_intermediate", False))
     profiled: List[str] = []
@@ -691,9 +622,9 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
                 continue
             if ref_lower and stem.split("_h")[0].lower() == ref_lower:
                 continue
-            fa = _extract_haplotype(gbz, stem, names,
-                                    os.path.join(reextract, f"{stem}.fa"),
-                                    bp, known, logdir, tools["vg"])
+            fa = S.extract_haplotype(gbz, stem, names,
+                                     os.path.join(reextract, f"{stem}.fa"),
+                                     bp, known, logdir, tools["vg"])
             if fa is None:
                 findings.append(_f(
                     "QC1.SPECIES.SAMPLE", Status.FAIL, "E_HAPLOTYPE_LENGTH_MISMATCH",

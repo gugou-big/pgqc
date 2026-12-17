@@ -56,6 +56,55 @@ def missing_dependency(res: CmdResult) -> Optional[str]:
     return None
 
 
+# ── findings ────────────────────────────────────────────────────────────────
+
+def finding(check_id: str, status: Any, code: str, lang: str = "en",
+            **fields: Any):
+    """A :class:`~pgqc.status.Finding` whose text comes from the catalogue.
+
+    The catalogue entry supplies the title, the message and the suggested
+    action, with ``{observed}``/``{threshold}``/``{sample}``/``{detail}``
+    filled from ``fields``.
+
+    One rule matters more than it looks: **a ``detail`` the caller computed is
+    never dropped.**  Many catalogue templates describe the problem in general
+    terms and take no ``{detail}`` placeholder; without this, the specific
+    sentence the caller worked out -- the measured ratio, the offending path
+    name, the reason a step was skipped -- would vanish and the user would read
+    only a generic line.  It is appended instead, so no information is lost
+    whichever template the code uses.
+    """
+    from ..i18n import render
+    from ..status import Finding, Status
+
+    text = render(code, lang, **fields) if code else {}
+    message = text.get("detail", "")
+    detail = fields.get("detail")
+    if detail and str(detail) not in message:
+        message = f"{message} {detail}".strip() if message else str(detail)
+    if isinstance(status, str):
+        status = Status(status)
+    return Finding(
+        check_id=check_id, status=status, reason_code=code,
+        message=message, action=text.get("action", ""),
+        observed=fields.get("observed"), threshold=fields.get("threshold"),
+        scope={k: v for k, v in fields.items()
+               if k in ("sample", "hap", "contig")},
+    )
+
+
+def plain(check_id: str, status: Any, message: str, observed: Any = None,
+          threshold: Any = None, action: str = ""):
+    """A finding whose text is written at the call site (no catalogue entry)."""
+    from ..status import Finding, Status
+
+    if isinstance(status, str):
+        status = Status(status)
+    return Finding(check_id=check_id, status=status, reason_code="",
+                   message=message, observed=observed, threshold=threshold,
+                   action=action)
+
+
 def run_script(name: str, args: Sequence[str], logdir: str, label: str,
                inputs: Sequence[str] = (), outputs: Sequence[str] = (),
                check: bool = True, timeout: Optional[float] = None) -> CmdResult:
@@ -195,3 +244,72 @@ def stem_of(key: str, prefix: str, suffix: str) -> str:
 
 def iter_existing(paths: Iterable[Optional[str]]) -> List[str]:
     return [p for p in paths if p and os.path.exists(p)]
+
+
+# ── graph paths and haplotypes ──────────────────────────────────────────────
+
+def paths_by_stem(outdir: str) -> Dict[str, Tuple[List[str], int, bool]]:
+    """``{stem: (path names, expected bp, every length known)}`` from paths.tsv.
+
+    Reference paths (hap ``0``) are excluded: they are not sample haplotypes.
+    ``expected bp`` is only meaningful when the third element is True -- a path
+    whose length could not be computed contributes nothing rather than a
+    silent zero, so a caller cannot mistake "unknown" for "empty".
+    """
+    from ..naming import make_stem
+
+    path = product_path(outdir, "paths.tsv")
+    if path is None:
+        return {}
+    _header, rows = read_tsv(path)
+    out: Dict[str, Tuple[List[str], int, bool]] = {}
+    for row in rows:
+        sample, hap = row.get("sample", ""), row.get("hap", "")
+        name = row.get("path", "")
+        if not sample or not hap or not name or hap == "0":
+            continue
+        stem = make_stem(sample, hap)
+        names, bp, known = out.get(stem, ([], 0, True))
+        names = names + [name]
+        length = as_int(row.get("length"))
+        if length is None or length < 0:
+            known = False
+        else:
+            bp += length
+        out[stem] = (names, bp, known)
+    return out
+
+
+def extract_haplotype(gbz: str, stem: str, names: Sequence[str], out_fa: str,
+                      expected_bp: int, known: bool, logdir: str, vg: str
+                      ) -> Optional[str]:
+    """``vg paths -F`` for one sample/haplotype, verified against the path table.
+
+    ``prepare`` deletes the FASTA after sketching (a whole-genome set is tens of
+    GB), but QC1's sylph step and QC3 both need the sequence back.  The
+    re-extracted file is checked the same way ``prepare`` checks its own: when
+    the path table says what the length should be, a file that disagrees is
+    kept as ``*.mismatch`` and ``None`` is returned, so no caller consumes it.
+    """
+    from .. import fasta as fasta_mod
+
+    listing = out_fa + ".paths.txt"
+    with open(listing, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(names) + "\n")
+    part = out_fa + ".part"
+    try:
+        runner.run([vg, "paths", "-x", gbz, "-F", "-p", listing],
+                   logdir=logdir, label=f"vg_paths_F_{stem}", inputs=[gbz],
+                   outputs=[part], stdout_path=part)
+    except runner.ToolError:
+        return None
+    if not os.path.exists(part) or os.path.getsize(part) == 0:
+        return None
+    os.replace(part, out_fa)
+
+    if known:
+        got = fasta_mod.contig_lengths(out_fa, prefer_index=False)
+        if sum(got[0].values()) != expected_bp:
+            os.replace(out_fa, out_fa + ".mismatch")
+            return None
+    return out_fa

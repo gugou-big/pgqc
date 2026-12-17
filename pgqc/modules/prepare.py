@@ -47,30 +47,21 @@ from .. import runner
 from ..checkpoint import file_digest
 from ..graphfmt import GBZ, GFA10, GFA11, ODGI, RGFA, UNKNOWN, Backbone, detect, \
     convert_rgfa_to_gfa10, open_text
-from ..i18n import render
 from ..metadata import Metadata
 from ..naming import PathScheme, make_stem, match_sample
 from ..paths import PathIndex, enumerate_paths, path_lengths
 from ..status import Finding, ModuleResult, Status
+from . import _script as S
 
 
 def _f(check_id: str, status: Status, code: str, lang: str = "en",
        **fields: Any) -> Finding:
-    text = render(code, lang, **fields) if code else {}
-    return Finding(
-        check_id=check_id, status=status, reason_code=code,
-        message=text.get("detail", ""), action=text.get("action", ""),
-        observed=fields.get("observed"), threshold=fields.get("threshold"),
-        scope={k: v for k, v in fields.items()
-               if k in ("sample", "hap", "contig")},
-    )
+    return S.finding(check_id, status, code, lang, **fields)
 
 
 def _plain(check_id: str, status: Status, message: str, observed: Any = None,
            threshold: Any = None, action: str = "") -> Finding:
-    return Finding(check_id=check_id, status=status, reason_code="",
-                   message=message, observed=observed, threshold=threshold,
-                   action=action)
+    return S.plain(check_id, status, message, observed, threshold, action)
 
 
 # ── tool availability ───────────────────────────────────────────────────────

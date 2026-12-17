@@ -122,10 +122,41 @@ DEFAULTS: Dict[str, Any] = {
     "qc3": {
         "score_engine": "hybrid",
         "graph_vs_assembly": 0.90,
-        "within_graph": 0.99,
+        # Design §5.5 splits the threshold into two, but the validated pipeline
+        # has only one: it compares a graph haplotype against an assembly.  Kept
+        # so the config matches the design; qc3 reports it as not implemented
+        # rather than ignoring it silently.
+        "within_graph": None,
+        # WARN band between the pass threshold above and a real divergence.
+        "warn_threshold": 0.80,
+        # Below this the two inputs are not the same haplotype at all, so
+        # localisation is meaningless and is skipped.
+        "fail_threshold": 0.50,
+        "localize_on_low_score": False,
+        "strict_sourmash": False,
         "length_ratio_min": 0.5,
         "length_ratio_max": 2.0,
+        # qc3_v2.sh warns when asm/graph > 1.5: a merged diploid sits at
+        # exactly 2.0, which is INSIDE the [0.5, 2.0] gate, so without this the
+        # signature would pass silently.
+        "diploid_suspect_ratio": 1.5,
         "per_job_threads": 8,
+        # KMC / localiser parameters, from qc3_v2.sh.
+        "k": 31,
+        "window": 1000,
+        "min_density": 5,
+        # 100M difference k-mers is far above a paired comparison (a few
+        # million) and well below the 2.5e9 that a mismatched assembly produced.
+        "max_diff_kmers": 100_000_000,
+        "kmc_mem_gb": 64,
+        "report_shared": True,
+        # independent: compare k-mers and ignore contig names (robust default).
+        # paired: slice each graph path out of its assembly contig, so every
+        # mismatch is attributable; needs matching contig names.
+        "pair_mode": "independent",
+        "min_pair_frac": 0.5,
+        "match_by_length": True,
+        "alias_map": "",
         "provenance": {
             "source": "qc3_v2.sh PASS_THRESHOLD",
             "dataset": "HPRC HG01106 / HG01071",

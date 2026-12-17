@@ -344,6 +344,46 @@ NA_NO_GRAPH_PATHS:
   detail: "QC3 needs graph paths for the sample; none could be resolved."
   action: See the rGFA section of the documentation.
 
+W_GRAPH_ASM_BORDERLINE:
+  title: Graph and assembly containment is below the pass threshold
+  detail: "Sample {sample}: containment {observed}, pass threshold {threshold}."
+  action: "Borderline: run the exact k-mer comparison and inspect the intervals."
+
+W_LENGTH_RATIO_DIPLOID_SUSPECT:
+  title: The assembly is much longer than the graph haplotype
+  detail: "Sample {sample}: ratio {observed}, suspect above {threshold}."
+  action: "A merged or diploid assembly looks like this; confirm the assembly is this haplotype only."
+
+W_HAPLOTYPE_NAME_MISMATCH:
+  title: The assembly does not look like the declared haplotype
+  detail: "{detail}"
+  action: "Confirm that the assembly in samples[].assembly belongs to this sample and haplotype."
+
+E_DIFF_KMERS_TOO_MANY:
+  title: The k-mer difference set is too large to localise
+  detail: "Sample {sample}: about {observed} difference k-mers, limit {threshold}."
+  action: "The graph and the assembly are not the same sequence set; point QC3 at the assembly release the graph was built from."
+
+W_SOURMASH_MISSING_FALLBACK:
+  title: sourmash is absent, so the engine fell back to exact k-mers
+  detail: "{detail}"
+  action: "Install sourmash to get a global score; the fallback localises every sample and is slower."
+
+NA_NO_LOCALIZATION:
+  title: Mismatch intervals were not computed
+  detail: "{detail}"
+  action: "Use --score-engine hybrid or kmc if intervals are wanted."
+
+E_INPUT_MISMATCH:
+  title: The graph and the assembly share almost nothing
+  detail: "Sample {sample}: containment {observed}, below the {threshold} mismatch threshold."
+  action: "Check that both sides are the same sample, the same haplotype and the same assembly release."
+
+E_CONTIG_PAIRING_FAILED:
+  title: Graph paths could not be paired with assembly contigs
+  detail: "{detail}"
+  action: "Point QC3 at the assembly version the graph was built from, or supply qc3.alias_map."
+
 # ── qc4 / qc5 ───────────────────────────────────────────────────────────────
 E_GENOME_SIZE:
   title: Genome size outside the accepted range

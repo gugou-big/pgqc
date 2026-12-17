@@ -17,6 +17,7 @@ from typing import Callable, Dict
 from ..status import ModuleResult
 from . import prepare as _prepare
 from . import qc1 as _qc1
+from . import qc3 as _qc3
 from . import stats as _stats
 from . import validate as _validate
 
@@ -26,6 +27,7 @@ registry: Dict[str, Callable[..., ModuleResult]] = {
     "prepare": _prepare.run,
     "stats": _stats.run,
     "qc1": _qc1.run,
+    "qc3": _qc3.run,
 }
 
 __all__ = ["registry", "ModuleResult"]

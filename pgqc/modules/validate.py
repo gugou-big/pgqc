@@ -22,30 +22,19 @@ from typing import Any, Dict, List, Optional, Tuple
 from .. import db as db_mod
 from ..graphfmt import GBZ, GFA10, GFA11, ODGI, RGFA, UNKNOWN, Backbone, detect, \
     reconstruct_backbone
-from ..i18n import render
 from ..metadata import Metadata
 from ..naming import PathScheme, match_sample
 from ..paths import PathIndex, enumerate_paths, path_lengths, reference_candidates
 from ..status import Finding, ModuleResult, Status
 from ..taxonomy import Taxonomy
 from .. import fasta as fasta_mod
+from . import _script
 
 
 def _f(check_id: str, status: Status, code: str, lang: str = "en",
        **fields: Any) -> Finding:
     """Build a finding whose message comes from the i18n catalogue."""
-    text = render(code, lang, **fields) if code else {}
-    return Finding(
-        check_id=check_id,
-        status=status,
-        reason_code=code,
-        message=text.get("detail", ""),
-        action=text.get("action", ""),
-        observed=fields.get("observed"),
-        threshold=fields.get("threshold"),
-        scope={k: v for k, v in fields.items()
-               if k in ("sample", "hap", "contig")},
-    )
+    return _script.finding(check_id, status, code, lang, **fields)
 
 
 def _file_size(path: Optional[str]) -> int:
