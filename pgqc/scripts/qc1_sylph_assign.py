@@ -43,6 +43,15 @@ Output (one row per sample)
      comparable).  <db>_top1/<db>_top2 keep the old species-level columns for compatibility.
   top_genus is the verdict: QC1 only asks whether the foreign sequence belongs to the right GENUS
   (--rank-level genus, the default).  The species columns are reference only.
+  top_genus_ani / top_species_ani / second_species_ani hold the ANI of the chosen calls.
+
+Ranking
+-------
+Abundance decides (it answers "how much of the sample is this taxon").  ANI only breaks near-ties:
+when two taxa are within --ani-tiebreak percentage points of the top abundance (default 1.0), the
+higher ANI wins.  ANI alone is not used as the sort key -- it measures similarity, not amount, and
+saturates at 100 (on the 261206 profiles a 0.0148 % human trace at ANI 100 outranked 99.985 % yeast
+at ANI 98.05).  --ani-tiebreak 0 restores the plain abundance order.
 
 Uncultured / placeholder taxa
 -----------------------------
@@ -228,8 +237,41 @@ def is_placeholder(name):
     return bool(PLACEHOLDER_GENUS.match((name or '').strip()))
 
 
+def _pick_winner(items, tol):
+    """Index of the winner among ``(name, abund, ani)`` items.
+
+    Abundance answers the question the verdict asks: how much of the sample is
+    this taxon.  ANI only breaks near-ties -- among taxa within ``tol``
+    percentage points of the top abundance the higher ANI wins.  ANI alone is
+    the wrong key: it measures similarity, not amount, and saturates at 100
+    (a 0.01 % trace of a near-identical genome would outrank the taxon that
+    makes up the sample).
+    """
+    if not items:
+        return None
+    if tol <= 0 or len(items) == 1:
+        return max(range(len(items)), key=lambda i: items[i][1])
+    top = max(it[1] for it in items)
+    cand = [i for i, it in enumerate(items) if it[1] >= top - tol]
+    return max(cand, key=lambda i: (items[i][2], items[i][1]))
+
+
+def rank_with_tiebreak(items, tol, n=None):
+    """Order ``(name, abund, ani)`` items: abundance first, ANI breaks near-ties.
+
+    Repeatedly picks the winner of :func:`_pick_winner`; ``tol <= 0`` gives the
+    plain abundance order.
+    """
+    pool = list(items)
+    out = []
+    while pool and (n is None or len(out) < n):
+        i = _pick_winner(pool, tol)
+        out.append(pool.pop(i))
+    return out
+
+
 def summarise(records, tax, min_ani, exclude_domain, target_names=(),
-              drop_uncultured=True):
+              drop_uncultured=True, ani_tiebreak=1.0):
     """Roll up to genus/species and return the summary tuple.
 
     Abundances are NOT summed across databases: each sylph run normalises
@@ -237,12 +279,15 @@ def summarise(records, tax, min_ani, exclude_domain, target_names=(),
     would count the same reads twice.  We keep the maximum per taxon and record
     which database produced it.
 
-    Returns ``(genus, genus_abund, species, species_abund, second_species,
-    second_abund, note, n_hits, source, n_placeholder, raw_genus, raw_species)``.
+    Returns ``(genus, genus_abund, genus_ani, species, species_abund,
+    species_ani, second_species, second_abund, second_species_ani, note,
+    n_hits, source, n_placeholder, raw_genus, raw_species)``.
     ``raw_*`` is the top call BEFORE placeholder removal, kept so the report can
-    show what was dropped.
+    show what was dropped.  Ranking is by abundance; ``ani_tiebreak`` lets ANI
+    decide between taxa within that many percentage points of the top abundance
+    (0 disables it).
     """
-    genus_best = {}     # name -> (abundance, source)
+    genus_best = {}     # name -> (abundance, ANI, source)
     species_best = {}
     raw_genus_best = {}
     raw_species_best = {}
@@ -251,12 +296,12 @@ def summarise(records, tax, min_ani, exclude_domain, target_names=(),
     n_target = 0
     n_placeholder = 0
 
-    def keep(store, key, abund, source):
+    def keep(store, key, abund, ani, source):
         if not key:
             return
         cur = store.get(key)
-        if cur is None or abund > cur[0]:
-            store[key] = (abund, source)
+        if cur is None or abund > cur[0] or (abund == cur[0] and ani > cur[1]):
+            store[key] = (abund, ani, source)
 
     for r in records:
         if r['ani'] and r['ani'] < min_ani:
@@ -275,28 +320,31 @@ def summarise(records, tax, min_ani, exclude_domain, target_names=(),
         _, g, s = ranks(lineage)
         g = g or 'g__Unclassified'
         s = s or 's__Unclassified'
-        keep(raw_genus_best, g, r['abund'], r['source'])
-        keep(raw_species_best, s, r['abund'], r['source'])
+        keep(raw_genus_best, g, r['abund'], r['ani'], r['source'])
+        keep(raw_species_best, s, r['abund'], r['ani'], r['source'])
         if drop_uncultured and is_placeholder(clean(g)):
             # Counted, not silently discarded: n_placeholder and raw_* keep them visible.
             n_placeholder += 1
             continue
-        keep(genus_best, g, r['abund'], r['source'])
-        keep(species_best, s, r['abund'], r['source'])
+        keep(genus_best, g, r['abund'], r['ani'], r['source'])
+        keep(species_best, s, r['abund'], r['ani'], r['source'])
 
     def top2(store):
-        if not store:
-            return ('', 0.0, '', 0.0, '')
-        items = sorted(store.items(), key=lambda kv: kv[1][0], reverse=True)
-        first = items[0]
-        second = items[1] if len(items) > 1 else (('', (0.0, '')))
-        return (first[0], first[1][0], second[0], second[1][0] if second[0] else 0.0,
-                first[1][1])
+        ranked = rank_with_tiebreak([(k, v[0], v[1]) for k, v in store.items()],
+                                    ani_tiebreak)
+        if not ranked:
+            return ('', 0.0, 0.0, '', 0.0, 0.0, '')
+        n1, a1, i1 = ranked[0]
+        if len(ranked) > 1:
+            n2, a2, i2 = ranked[1]
+        else:
+            n2, a2, i2 = '', 0.0, 0.0
+        return (n1, a1, i1, n2, a2, i2, store[n1][2])
 
-    g1, gab, _, _, _ = top2(genus_best)
-    s1, sab, s2, s2ab, src = top2(species_best)
-    rg1, _, _, _, _ = top2(raw_genus_best)
-    rs1, _, _, _, _ = top2(raw_species_best)
+    g1, gab, g_ani, _, _, _, _ = top2(genus_best)
+    s1, sab, s_ani, s2, s2ab, s2_ani, src = top2(species_best)
+    rg1, _, _, _, _, _, _ = top2(raw_genus_best)
+    rs1, _, _, _, _, _, _ = top2(raw_species_best)
 
     note = ''
     if unknown:
@@ -305,18 +353,18 @@ def summarise(records, tax, min_ani, exclude_domain, target_names=(),
         note = (note + '; ' if note else '') + '%d target-species hit(s) removed' % n_target
     if n_placeholder:
         note = (note + '; ' if note else '') + '%d placeholder hit(s) dropped' % n_placeholder
-    return (g1, gab, s1, sab, s2, s2ab, note, n_hits, src,
+    return (g1, gab, g_ani, s1, sab, s_ani, s2, s2ab, s2_ani, note, n_hits, src,
             n_placeholder, rg1, rs1)
 
 
 def per_database_top(records, tax, min_ani, exclude_domain, target_names, n=2,
-                     rank_level='species', drop_uncultured=True):
+                     rank_level='species', drop_uncultured=True, ani_tiebreak=1.0):
     """Top-n taxa of EACH database, ranked inside that database only.
 
     Every sylph run normalises its abundances against its own query, so a percentage from the GTDB run and one
     from the eukaryote run are not on the same scale and must not be ranked against each other.  Returns
-    ``{source: {rank_level: [(name, abundance), ...]}}`` (at most n per source per level), counting the same
-    hits ``summarise`` counts.
+  ``{source: {rank_level: [(name, abundance), ...]}}`` (at most n per source per level), counting the same
+  hits ``summarise`` counts.  Ranking is by abundance with the same ANI tie-break as ``summarise``.
 
     ``rank_level='genus'`` is what QC1 scores: the verdict is whether the foreign sequence belongs to the
     right genus, and a sibling species of that genus is the best call a reference database usually allows.
@@ -341,12 +389,17 @@ def per_database_top(records, tax, min_ani, exclude_domain, target_names, n=2,
                            ('species', s or 's__Unclassified')):
             name = clean(raw)
             d = best.setdefault(r['source'], {}).setdefault(level, {})
-            if r['abund'] > d.get(name, -1.0):
-                d[name] = r['abund']
+            cur = d.get(name)
+            if cur is None or r['abund'] > cur[0] or (
+                    r['abund'] == cur[0] and r['ani'] > cur[1]):
+                d[name] = (r['abund'], r['ani'])
     out = {}
     for src, levels in best.items():
-        out[src] = {lv: sorted(d.items(), key=lambda kv: kv[1], reverse=True)[:n]
-                    for lv, d in levels.items()}
+        out[src] = {}
+        for lv, d in levels.items():
+            ranked = rank_with_tiebreak([(k, v[0], v[1]) for k, v in d.items()],
+                                        ani_tiebreak, n=n)
+            out[src][lv] = [(k, a) for k, a, _ in ranked]
     return out
 
 
@@ -366,6 +419,11 @@ def main(argv=None):
                     help='GTDB or RefSeq taxonomy TSV (repeatable)')
     ap.add_argument('--min-ani', type=float, default=90.0,
                     help='ignore hits below this ANI (default 90)')
+    ap.add_argument('--ani-tiebreak', type=float, default=1.0,
+                    help='abundance decides the ranking; ANI only breaks near-ties: among taxa '
+                         'within this many percentage points of the top abundance the higher ANI '
+                         'wins (default 1.0; 0 restores the plain abundance order).  Ranking by '
+                         'ANI alone is wrong: it measures similarity, not amount.')
     ap.add_argument('--exclude-domain', default='Archaea',
                     help='drop this domain from the report (default Archaea; '
                          'use "" to keep everything)')
@@ -423,17 +481,19 @@ def main(argv=None):
                 db_names.append(tag)
         per_db[s] = per_database_top(records, tax, args.min_ani, args.exclude_domain,
                                      target_names, n=args.top_k,
-                                     drop_uncultured=args.drop_uncultured)
-        (g1, gab, s1, sab, s2, s2ab, note, n_hits, src,
+                                     drop_uncultured=args.drop_uncultured,
+                                     ani_tiebreak=args.ani_tiebreak)
+        (g1, gab, g1_ani, s1, sab, s1_ani, s2, s2ab, s2_ani, note, n_hits, src,
          n_placeholder, rg1, rs1) = summarise(
             records, tax, args.min_ani, args.exclude_domain, target_names,
-            drop_uncultured=args.drop_uncultured)
+            drop_uncultured=args.drop_uncultured, ani_tiebreak=args.ani_tiebreak)
         source = src or ('none' if not files else 'unassigned')
         margin = (sab - s2ab) if s1 else 0.0
         rows.append([s, clean(g1), '%.2f' % gab, clean(s1), '%.2f' % sab,
                      clean(s2), '%.2f' % s2ab, '%.4f' % margin,
                      source, n_hits, note, 'yes' if n_hits else 'no',
-                     n_placeholder, clean(rg1), clean(rs1)])
+                     n_placeholder, clean(rg1), clean(rs1),
+                     '%.2f' % g1_ani, '%.2f' % s1_ani, '%.2f' % s2_ani])
         extra = []
         for db in sorted(db_names):
             levels = per_db[s].get(db, {})
@@ -455,7 +515,8 @@ def main(argv=None):
         head = ['sample', 'top_genus', 'genus_abund', 'top_species',
                 'species_abund', 'second_species', 'second_abund',
                 'margin', 'source', 'n_hits', 'note', 'non_target',
-                'n_placeholder', 'raw_top_genus', 'raw_top_species']
+                'n_placeholder', 'raw_top_genus', 'raw_top_species',
+                'top_genus_ani', 'top_species_ani', 'second_species_ani']
         for db in sorted(db_names):         # per database: its own top-k (ranked inside the database only)
             for lv in ('genus', 'species'):
                 for k in range(1, args.top_k + 1):

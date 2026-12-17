@@ -489,3 +489,32 @@ def test_every_reason_code_qc1_emits_exists_in_both_languages(tmp_path,
         for lang in ("en", "zh"):
             entry = i18n.entry(code, lang)
             assert entry is not None and entry["title"], (code, lang)
+
+
+# ── ranking: abundance first, ANI only breaks near-ties ─────────────────────
+
+def test_ani_only_breaks_abundance_ties():
+    from pgqc.scripts import qc1_sylph_assign as A
+
+    items = [("Alpha", 50.0, 95.0), ("Beta", 49.5, 98.0)]
+    # within 1 pp of the top abundance -> the higher ANI wins
+    assert A.rank_with_tiebreak(items, 1.0)[0][0] == "Beta"
+    # tie-break disabled -> plain abundance order
+    assert A.rank_with_tiebreak(items, 0)[0][0] == "Alpha"
+    # outside the window -> abundance still decides
+    assert A.rank_with_tiebreak(items, 0.2)[0][0] == "Alpha"
+
+
+def test_ani_never_overrides_a_real_abundance_difference():
+    from pgqc.scripts import qc1_sylph_assign as A
+
+    items = [("Alpha", 80.0, 95.0), ("Beta", 60.0, 99.0)]
+    assert A.rank_with_tiebreak(items, 1.0)[0][0] == "Alpha"
+
+
+def test_tie_break_keeps_the_second_place_consistent():
+    from pgqc.scripts import qc1_sylph_assign as A
+
+    items = [("Alpha", 50.0, 96.0), ("Beta", 49.8, 98.0), ("Gamma", 10.0, 99.0)]
+    ranked = A.rank_with_tiebreak(items, 1.0)
+    assert [r[0] for r in ranked] == ["Beta", "Alpha", "Gamma"]

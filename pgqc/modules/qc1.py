@@ -682,6 +682,7 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
     out = os.path.join(outdir, "qc1_species.tsv")
     args = ["--profile-dir", gather, "--samples", samples_file,
             "--min-ani", str(float(q1.get("min_ani", 90.0))),
+            "--ani-tiebreak", str(float(q1.get("ani_tiebreak_pp", 1.0))),
             "--exclude-domain", str(q1.get("exclude_domain", "Archaea")),
             "--top-k", str(int(q1.get("top_k", 5)))]
     # Placeholder genera are dropped by default and always counted in
@@ -726,7 +727,8 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
             "sample", "top_genus", "genus_abund", "top_species",
             "species_abund", "second_species", "margin", "source", "n_hits",
             "note", "non_target", "n_placeholder", "raw_top_genus",
-            "raw_top_species")}
+            "raw_top_species", "top_genus_ani", "top_species_ani",
+            "second_species_ani")}
         assigned.append(entry)
     metrics["species"] = assigned
 

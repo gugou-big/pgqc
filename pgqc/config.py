@@ -84,6 +84,11 @@ DEFAULTS: Dict[str, Any] = {
         "taxonomy_viral": "",
         # sylph hit filter and roll-up.
         "min_ani": 90.0,
+        # Ranking is by abundance; ANI only breaks near-ties: among taxa within
+        # this many percentage points of the top abundance the higher ANI wins.
+        # 0 disables the tie-break.  ANI alone is the wrong key -- it measures
+        # similarity, not amount, and saturates at 100.
+        "ani_tiebreak_pp": 1.0,
         "exclude_domain": "Archaea",
         # false (default) drops GTDB placeholder genera from the ranking and
         # counts them in n_placeholder; true ranks them (script's
