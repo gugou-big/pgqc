@@ -65,6 +65,15 @@ class Sample:
     ploidy: Optional[int] = None
     haplotypes: List[str] = field(default_factory=list)
     assembly: Dict[str, str] = field(default_factory=dict)
+    # ── submission metadata ───────────────────────────────────────────────
+    biosample_accession: str = ""
+    haplotype_bioproject: str = ""
+    assembly_md5: Dict[str, str] = field(default_factory=dict)
+    #: Explicit GWH ``Assembly name`` per haplotype.  Absent means pgqc derives
+    #: ``<name>.hap<hap>``, which always carries a template-legal suffix.
+    assembly_name: Dict[str, str] = field(default_factory=dict)
+    #: GCA/GCF accession of the assembly, from the ``samples.file`` manifest.
+    assembly_accession: str = ""
 
     @property
     def has_assembly(self) -> bool:
@@ -92,6 +101,23 @@ class Metadata:
     sex_chromosomes: List[str] = field(default_factory=list)
     unplaced_prefixes: List[str] = field(default_factory=list)
     samples_file: Optional[str] = None
+
+    # ── submission metadata (03-元信息规范 v2) ────────────────────────────
+    # Declared by the submitter; not needed for the QC modules themselves, but
+    # required for a GWH submission and checked by ``pgqc validate``.
+    graph_file_md5: str = ""
+    graph_compression: str = ""
+    graph_path_lines: str = ""          # P | W | None
+    graph_build_parameters: str = ""
+    graph_gbz_index: str = ""
+    graph_clip: bool = False
+    graph_toolchain: str = ""
+    graph_deconstruct_vcf: str = ""
+    graph_deconstruct_vcf_md5: str = ""
+    reference_fasta_md5: str = ""
+    #: ``None`` when the metadata has no ``submission:`` block: that is how a
+    #: QC run is distinguished from an intended submission.
+    submission: Optional[Any] = None
 
     # ── derived ──────────────────────────────────────────────────────────
     def scheme(self) -> PathScheme:
@@ -160,15 +186,49 @@ def _parse_samples(raw: Any, base: str) -> List[Sample]:
             ploidy=int(item["ploidy"]) if item.get("ploidy") is not None else None,
             haplotypes=_as_list(item.get("haplotypes")),
             assembly={str(k): str(v) for k, v in asm.items()},
+            biosample_accession=str(item.get("biosample_accession") or ""),
+            haplotype_bioproject=str(item.get("haplotype_bioproject") or ""),
+            assembly_md5={str(k): str(v) for k, v in
+                          (item.get("assembly_md5") or {}).items()},
+            assembly_name={str(k): str(v) for k, v in
+                           (item.get("assembly_name") or {}).items()},
         ))
     return out
 
 
+def _is_submission_manifest(header: List[str]) -> bool:
+    """The 3-column ``samples.file`` manifest of the v2 spec.
+
+    Its columns are fixed: ``biosample_accession``, ``pansn_name``,
+    ``assembly_accession``.  Detected by ``pansn_name``, which the older
+    free-form sample table does not use.
+    """
+    return "pansn_name" in header
+
+
+def _samples_from_manifest(path: str, header: List[str], cols: List[str],
+                           out: List[Sample]) -> None:
+    row = dict(zip(header, cols))
+    name = (row.get("pansn_name") or "").strip()
+    if not name:
+        return
+    out.append(Sample(
+        name=name,
+        biosample_accession=(row.get("biosample_accession") or "").strip(),
+        assembly_accession=(row.get("assembly_accession") or "").strip(),
+    ))
+
+
 def _samples_from_tsv(path: str) -> List[Sample]:
-    """Read a sample table: ``sample``, optional ``ploidy``/``haplotypes``/``assembly``."""
+    """Read a sample table: ``sample``, optional ``ploidy``/``haplotypes``/``assembly``.
+
+    Accepts both the older free-form table and the v2 three-column manifest
+    (``biosample_accession``, ``pansn_name``, ``assembly_accession``).
+    """
     out: List[Sample] = []
     with open(path, "r", encoding="utf-8") as fh:
         header: Optional[List[str]] = None
+        manifest = False
         for line in fh:
             line = line.rstrip("\n").rstrip("\r")
             if not line or line.startswith("#"):
@@ -176,12 +236,16 @@ def _samples_from_tsv(path: str) -> List[Sample]:
             cols = line.split("\t")
             if header is None:
                 header = [c.strip().lower() for c in cols]
-                if "sample" not in header and "name" not in header:
+                manifest = _is_submission_manifest(header)
+                if not manifest and "sample" not in header and "name" not in header:
                     # Not a header after all: treat as a plain name list.
                     header = ["sample"]
                     cols = cols[:1]
                 else:
                     continue
+            if manifest:
+                _samples_from_manifest(path, header, cols, out)
+                continue
             row = dict(zip(header, cols))
             name = row.get("sample") or row.get("name")
             if not name:
@@ -202,6 +266,8 @@ def _samples_from_tsv(path: str) -> List[Sample]:
                 ploidy=int(row["ploidy"]) if row.get("ploidy", "").strip().isdigit() else None,
                 haplotypes=_as_list(row.get("haplotypes", "")),
                 assembly=asm,
+                biosample_accession=(row.get("biosample_accession") or "").strip(),
+                haplotype_bioproject=(row.get("haplotype_bioproject") or "").strip(),
             ))
     return out
 
@@ -230,13 +296,18 @@ def load(path: str) -> Metadata:
     excluded = raw.get("excluded") or {}
     reference = graph.get("reference") or {}
 
+    # v2 renamed two keys; both spellings are accepted so a file written
+    # against the older spec keeps loading.
+    file_format = graph.get("file_format") or graph.get("format") or "auto"
+    unplaced = excluded.get("unplaced_prefixes") or excluded.get("unplaced_prefix")
+
     md = Metadata(
         path=path,
         schema_version=int(ver),
         species_name=str(species.get("name") or ""),
         taxid=int(species["taxid"]) if species.get("taxid") is not None else None,
         graph_file=str(graph.get("file") or ""),
-        graph_format=str(graph.get("format") or "auto"),
+        graph_format=str(file_format),
         build_method=str(graph.get("build_method") or ""),
         build_version=str(graph.get("build_version") or ""),
         reference_name=reference.get("name") or None,
@@ -245,8 +316,23 @@ def load(path: str) -> Metadata:
         naming_regex=naming.get("regex") or None,
         organelle_contigs=_as_list(excluded.get("organelle_contigs")),
         sex_chromosomes=_as_list(excluded.get("sex_chromosomes")),
-        unplaced_prefixes=_as_list(excluded.get("unplaced_prefix")),
+        unplaced_prefixes=_as_list(unplaced),
+        graph_file_md5=str(graph.get("file_md5") or ""),
+        graph_compression=str(graph.get("compression") or ""),
+        graph_path_lines=str(graph.get("path_lines") or ""),
+        graph_build_parameters=str(graph.get("build_parameters") or ""),
+        graph_gbz_index=str(graph.get("gbz_index") or ""),
+        graph_clip=bool(graph.get("clip") or False),
+        graph_toolchain=str(graph.get("toolchain") or ""),
+        graph_deconstruct_vcf=str(graph.get("deconstruct_vcf") or ""),
+        graph_deconstruct_vcf_md5=str(graph.get("deconstruct_vcf_md5") or ""),
+        reference_fasta_md5=str(reference.get("fasta_md5") or ""),
     )
+
+    if raw.get("submission") is not None:
+        from .submission import Submission
+
+        md.submission = Submission(raw.get("submission"))
 
     # Fail early on a naming scheme that cannot parse anything, rather than
     # after a multi-hour prepare step.
@@ -255,8 +341,14 @@ def load(path: str) -> Metadata:
     except ValueError as exc:
         raise MetadataError(f"naming: {exc}") from exc
 
-    if raw.get("samples_file"):
-        md.samples_file = raw["samples_file"]
+    # ``samples.file`` is the v2 spelling of ``samples_file``; in v2 ``samples``
+    # may itself be a mapping holding ``file:``.
+    samples_raw = raw.get("samples")
+    samples_file = raw.get("samples_file")
+    if isinstance(samples_raw, dict):
+        samples_file = samples_file or samples_raw.get("file")
+    if samples_file:
+        md.samples_file = str(samples_file)
         tsv = md.resolve(md.samples_file)
         if not tsv or not os.path.exists(tsv):
             raise MetadataError(f"samples_file not found: {md.samples_file}")
@@ -307,6 +399,21 @@ def structural_problems(md: Metadata) -> List[str]:
     return out
 
 
+def iter_haplotypes(md: Metadata) -> List[Tuple[Sample, str]]:
+    """Every ``(sample, haplotype)`` pair the metadata declares, in order.
+
+    ``haplotypes`` wins when given; otherwise the ploidy implies haplotypes
+    ``1..ploidy``; a sample that declares neither counts as one haplotype.
+    Used by the GWH export, which writes one row per haplotype assembly.
+    """
+    out: List[Tuple[Sample, str]] = []
+    for s in md.samples:
+        haps = s.haplotypes or [str(h) for h in range(1, (s.ploidy or 1) + 1)]
+        for hap in sorted(str(h) for h in haps):
+            out.append((s, hap))
+    return out
+
+
 def write_example(path: str) -> None:
     """Write a commented example metadata file."""
     example = """\
@@ -319,12 +426,16 @@ species:
 
 graph:
   file: hprc-v1.1-mc-chm13.gfa.gz
-  format: auto                # auto | gfa1.0 | gfa1.1 | gbz | odgi | rgfa
+  file_md5: 20c57749b61edb0815ccd0418eb8f3b2   # submission only; 32 hex digits
+  file_format: gfa            # auto | gfa | vg | gbz | odgi | rgfa
+  compression: bgzip          # none | gzip | bgzip
+  path_lines: W               # P | W | None (required when file_format is gfa)
   build_method: minigraph-cactus
   build_version: "2.8.1"
   reference:                  # omit or set name: null when the graph has no reference path
     name: CHM13
     fasta: chm13_v2.0.fa.gz   # optional; only used to verify the reference path length
+    fasta_md5: 09de5349b61edb0815ccd0418eb8f3b2
 
 naming:
   scheme: pansn               # pansn | custom
@@ -334,22 +445,32 @@ samples:
   - name: HG01106
     ploidy: 2
     haplotypes: ["1", "2"]
+    biosample_accession: SAMC012208   # submission only
     assembly:                 # optional; needed for QC3
       "1": HG01106_mat.fa.gz
       "2": HG01106_pat.fa.gz
   - name: HG01071
     ploidy: 2
     haplotypes: ["1", "2"]
+    biosample_accession: SAMC012209
 
 # or, for many samples, point at a TSV with columns
 #   sample <TAB> ploidy <TAB> haplotypes <TAB> assembly
 # assembly as "1=mat.fa;2=pat.fa" or a single path for haplotype 1
 # samples_file: samples.tsv
+# (v2 spelling: samples: {file: samples.tsv} with the three fixed columns
+#  biosample_accession, pansn_name, assembly_accession)
 
 excluded:
   organelle_contigs: [chrM, MT, chrC, CP]
   sex_chromosomes: [chrX, chrY]
-  unplaced_prefix: [HLA-, chrUn_]
+  unplaced_prefixes: [HLA-, chrUn_]
+
+# submission:                 # uncomment to declare a GWH submission
+#   assembly_type: pan genome
+#   assembly_level: "2"
+#   sequencing_technology: "PacBio; Illumina HiSeq 4000"
+#   sequencing_depth: "42.0; 120"
 """
     with open(path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(example)

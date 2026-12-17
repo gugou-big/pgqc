@@ -399,3 +399,39 @@ NA_GENOME_SIZE_DB:
   title: No genome size record for this taxon
   detail: "The genome size database has no entry for taxid {observed}."
   action: Supply the entry or skip QC4.
+
+# ── submission (03-元信息规范 v2) ──────────────────────────────────────────
+E_SUBMISSION_FIELD_MISSING:
+  title: A required submission field is missing
+  detail: "{detail}"
+  action: "Fill the field in the metadata; see the submission field catalogue."
+
+E_SUBMISSION_CONDITION_UNMET:
+  title: A conditional submission field is required but absent
+  detail: "{detail}"
+  action: "The condition that makes the field mandatory is met; fill it in or drop the trigger."
+
+E_SUBMISSION_MD5_FORMAT:
+  title: MD5 value is not 32 hexadecimal digits
+  detail: "{detail}"
+  action: "Run md5sum on the file and paste the 32-character digest."
+
+E_SUBMISSION_NAME_SUFFIX:
+  title: Haplotype submission name has no legal suffix
+  detail: "{detail}"
+  action: "End the assembly name with .pri/.alt/.hap1-4/.pat/.mat, or let pgqc derive it."
+
+E_SUBMISSION_BIOSAMPLE_FORMAT:
+  title: BioSample accession is not in the expected form
+  detail: "{detail}"
+  action: "A BioSample accession is SAMC followed by 4-7 characters."
+
+W_SUBMISSION_FIELD_EMPTY:
+  title: Optional submission fields were left empty
+  detail: "{detail}"
+  action: "Fill them if the values are available; they are not required."
+
+NA_SUBMISSION_NOT_REQUESTED:
+  title: No submission was declared
+  detail: "The metadata has no submission: block, so submission completeness was not checked."
+  action: "Add a submission: block if this material is going to be submitted."

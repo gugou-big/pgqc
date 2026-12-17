@@ -85,6 +85,11 @@ def build_parser() -> argparse.ArgumentParser:
     _common(s)
     s.add_argument("--skip-resources", action="store_true",
                    help="do not estimate memory/disk/time")
+    s.add_argument("--emit-gwh-tsv", action="store_true",
+                   help="print the 38-column GWH submission table and exit "
+                        "(one row per haplotype)")
+    s.add_argument("--gwh-out", metavar="TSV",
+                   help="write the --emit-gwh-tsv table here instead of stdout")
 
     # ── prepare ──────────────────────────────────────────────────────────
     s = sub.add_parser("prepare", help="unify formats, extract graph haplotypes, build sketches")
@@ -294,6 +299,30 @@ def _cmd_db(args: argparse.Namespace) -> int:
     return EXIT_ERROR
 
 
+def _cmd_emit_gwh(args: argparse.Namespace) -> int:
+    """``pgqc validate --emit-gwh-tsv``: the 38-column GWH submission table.
+
+    One row per haplotype assembly, header included, tab separated.  It is not
+    a QC verdict -- run ``pgqc validate`` for that; this only formats what the
+    metadata already declares.
+    """
+    from .submission import gwh_tsv
+
+    try:
+        md = _load_metadata(args)
+    except Exception as exc:
+        print(f"validate --emit-gwh-tsv: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    text = gwh_tsv(md, getattr(md, "submission", None))
+    if getattr(args, "gwh_out", None):
+        with open(args.gwh_out, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        print(f"wrote {args.gwh_out}", file=sys.stderr)
+    else:
+        sys.stdout.write(text)
+    return EXIT_OK
+
+
 def _cmd_util(args: argparse.Namespace) -> int:
     from . import graphfmt
     if args.action == "formats":
@@ -343,6 +372,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _cmd_db(args)
     if args.command == "util":
         return _cmd_util(args)
+    if args.command == "validate" and getattr(args, "emit_gwh_tsv", False):
+        return _cmd_emit_gwh(args)
 
     try:
         cfg = _resolve_config(args)

@@ -398,3 +398,39 @@ NA_GENOME_SIZE_DB:
   title: 数据库中没有该分类单元的大小记录
   detail: "基因组大小数据库中没有 TaxID {observed} 的记录。"
   action: 请补充该记录，或跳过 QC4。
+
+# ── submission（03-元信息规范 v2）─────────────────────────────────────────
+E_SUBMISSION_FIELD_MISSING:
+  title: 缺少必填的提交字段
+  detail: "{detail}"
+  action: 请在元数据中补上该字段，参见提交字段目录。
+
+E_SUBMISSION_CONDITION_UNMET:
+  title: 条件必填字段的触发条件成立但字段缺失
+  detail: "{detail}"
+  action: 使该字段成为必填的条件已成立；请填写，或取消触发条件。
+
+E_SUBMISSION_MD5_FORMAT:
+  title: MD5 不是 32 位十六进制
+  detail: "{detail}"
+  action: 对该文件执行 md5sum，粘贴 32 位摘要。
+
+E_SUBMISSION_NAME_SUFFIX:
+  title: 单倍型提交名后缀不合规
+  detail: "{detail}"
+  action: 组装名须以 .pri/.alt/.hap1-4/.pat/.mat 结尾，或交给 pgqc 自动生成。
+
+E_SUBMISSION_BIOSAMPLE_FORMAT:
+  title: BioSample 号格式不对
+  detail: "{detail}"
+  action: BioSample 号应为 SAMC 后接 4-7 个字符。
+
+W_SUBMISSION_FIELD_EMPTY:
+  title: 选填提交字段为空
+  detail: "{detail}"
+  action: 有值则补上；这些字段不是必填。
+
+NA_SUBMISSION_NOT_REQUESTED:
+  title: 未声明提交意图
+  detail: "元数据没有 submission: 块，因此未检查提交完整性。"
+  action: "若准备提交，请添加 submission: 块。"

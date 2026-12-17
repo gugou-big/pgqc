@@ -70,6 +70,30 @@ def check_species(md: Metadata, tax: Optional[Taxonomy], lang: str) -> List[Find
     return out
 
 
+#: The v2 submission vocabulary (``gfa`` / ``vg`` / ``gbz`` / ``odgi``) is
+#: coarser than what :func:`pgqc.graphfmt.detect` reports, which tells GFA 1.0,
+#: GFA 1.1 and rGFA apart.  A declared ``gfa`` covers all three.
+_FORMAT_V2 = {
+    "gfa": {"gfa1.0", "gfa1.1", "rgfa"},
+    "vg": {"vg"},
+    "gbz": {"gbz"},
+    "odgi": {"odgi"},
+}
+
+
+def _format_matches(declared: Optional[str], detected: str) -> bool:
+    """Does the declared ``graph.file_format`` agree with the detected format?
+
+    ``auto`` (or an empty value) always agrees: nothing was claimed.
+    """
+    d = str(declared or "").strip().lower()
+    if d in ("", "auto"):
+        return True
+    if d == detected:
+        return True
+    return detected in _FORMAT_V2.get(d, set())
+
+
 def check_graph(md: Metadata, lang: str) -> Tuple[List[Finding], Any]:
     out: List[Finding] = []
     path = md.resolve(md.graph_file)
@@ -78,7 +102,7 @@ def check_graph(md: Metadata, lang: str) -> Tuple[List[Finding], Any]:
                       observed=path or md.graph_file))
         return out, None
     info = detect(path)
-    if md.graph_format != "auto" and md.graph_format != info.format:
+    if not _format_matches(md.graph_format, info.format):
         # An explicit declaration that disagrees with the file is worth a warning:
         # the file is what gets read, not the declaration.
         out.append(Finding(
@@ -585,7 +609,221 @@ def estimate_resources(md: Metadata, info: Any, cfg: Dict[str, Any], lang: str,
     return out, est
 
 
-# ── entry point ─────────────────────────────────────────────────────────────
+# ── submission completeness (03-元信息规范 v2) ──────────────────────────────
+
+#: build methods that put a reference backbone in the graph, which makes
+#: ``graph.reference.name`` mandatory.
+_REFERENCE_BACKBONE_METHODS = ("minigraph-cactus", "vg construct", "minigraph")
+
+
+def check_submission(md: Metadata, idx: Optional[PathIndex], lang: str
+                     ) -> List[Finding]:
+    """Is the *submission* complete, as opposed to the graph being sound?
+
+    Only runs when the metadata declares ``submission:``: a file without that
+    block is a QC run, and reporting missing submission fields for it would be
+    noise (``NA_SUBMISSION_NOT_REQUESTED`` states that explicitly).
+
+    Rules come from :mod:`pgqc.submission`; every finding names the field, the
+    level it was checked at and what is wrong with it.
+    """
+    from .. import submission as sub_mod
+
+    out: List[Finding] = []
+    sub = getattr(md, "submission", None)
+    if sub is None:
+        out.append(Finding(
+            check_id="VALIDATE.SUBMISSION", status=Status.NA,
+            reason_code="NA_SUBMISSION_NOT_REQUESTED", observed=None,
+            message="no submission: block was declared, so submission "
+                    "completeness was not checked",
+            action="Add a submission: block to the metadata to have the GWH "
+                   "submission fields checked"))
+        return out
+
+    # ── required: file-level ──────────────────────────────────────────────
+    # (field path, value, how it is rendered in a message)
+    scalars = [
+        ("species.name", md.species_name),
+        ("species.taxid", md.taxid),
+        ("graph.file", md.graph_file),
+        ("graph.file_md5", md.graph_file_md5),
+        ("graph.file_format",
+         "" if md.graph_format in ("", "auto") else md.graph_format),
+        ("graph.compression", md.graph_compression),
+        ("graph.build_method", md.build_method),
+    ]
+    missing = [name for name, value in scalars
+               if value is None or (isinstance(value, str) and not value.strip())]
+    if missing:
+        out.append(_f("VALIDATE.SUBMISSION.FIELDS", Status.FAIL,
+                      "E_SUBMISSION_FIELD_MISSING", lang,
+                      observed=missing, detail="missing required field(s): "
+                                               + ", ".join(missing)))
+
+    # ── required: per sample ──────────────────────────────────────────────
+    for s in md.samples:
+        gaps = []
+        if not str(s.name or "").strip():
+            gaps.append("name")
+        if s.ploidy is None:
+            gaps.append("ploidy")
+        if not str(s.biosample_accession or "").strip():
+            gaps.append("biosample_accession")
+        if gaps:
+            out.append(_f("VALIDATE.SUBMISSION.FIELDS", Status.FAIL,
+                          "E_SUBMISSION_FIELD_MISSING", lang, sample=s.name,
+                          observed=gaps,
+                          detail=f"sample {s.name}: missing required field(s) "
+                                 f"{', '.join(gaps)}"))
+
+    # ── the sample name must be a <name># prefix of the graph's paths ─────
+    if idx is not None and idx.n_paths:
+        present = sorted({p.sample for p in idx.paths if p.sample})
+        for s in md.samples:
+            if present and s.name not in present:
+                out.append(_f(
+                    "VALIDATE.SUBMISSION.SAMPLE_NAME", Status.FAIL,
+                    "E_SUBMISSION_FIELD_MISSING", lang, sample=s.name,
+                    observed=s.name, threshold=len(present),
+                    detail=f"sample {s.name} has no <name># prefix in the "
+                           f"graph's path names (samples present: "
+                           f"{present[:5]})"))
+
+    # ── conditional: path_lines when the format is gfa ────────────────────
+    if str(md.graph_format).lower() == "gfa":
+        if not md.graph_path_lines:
+            out.append(_f("VALIDATE.SUBMISSION.CONDITION", Status.FAIL,
+                          "E_SUBMISSION_CONDITION_UNMET", lang,
+                          observed="graph.path_lines",
+                          detail="graph.file_format is gfa, which makes "
+                                 "graph.path_lines (P / W / None) required"))
+        elif md.graph_path_lines not in sub_mod.PATH_LINES:
+            out.append(_f("VALIDATE.SUBMISSION.PATH_LINES", Status.FAIL,
+                          "E_SUBMISSION_FIELD_MISSING", lang,
+                          observed=md.graph_path_lines, threshold="P / W / None",
+                          detail=f"graph.path_lines is {md.graph_path_lines!r}, "
+                                 f"not one of P / W / None"))
+
+    # ── conditional: a reference backbone makes reference.name mandatory ──
+    has_backbone_method = str(md.build_method).lower() in \
+        _REFERENCE_BACKBONE_METHODS
+    if has_backbone_method and not md.reference_name:
+        out.append(_f("VALIDATE.SUBMISSION.CONDITION", Status.FAIL,
+                      "E_SUBMISSION_CONDITION_UNMET", lang,
+                      observed="graph.reference.name",
+                      detail=f"build_method '{md.build_method}' builds the "
+                             f"graph on a reference backbone, so "
+                             f"graph.reference.name is required"))
+    if md.reference_name:
+        for fieldname, value in (("graph.reference.fasta", md.reference_fasta),
+                                 ("graph.reference.fasta_md5",
+                                  md.reference_fasta_md5)):
+            if not value:
+                out.append(_f("VALIDATE.SUBMISSION.CONDITION", Status.FAIL,
+                              "E_SUBMISSION_CONDITION_UNMET", lang,
+                              observed=fieldname,
+                              detail=f"graph.reference.name is declared, which "
+                                     f"makes {fieldname} required"))
+
+    # ── conditional: an assembly needs its md5 ────────────────────────────
+    for s in md.samples:
+        for hap in (s.assembly or {}):
+            if not (s.assembly_md5 or {}).get(hap):
+                out.append(_f("VALIDATE.SUBMISSION.CONDITION", Status.FAIL,
+                              "E_SUBMISSION_CONDITION_UNMET", lang,
+                              sample=s.name, observed="samples[].assembly_md5",
+                              detail=f"sample {s.name} haplotype {hap} declares "
+                                     f"an assembly, which makes its "
+                                     f"assembly_md5 required"))
+
+    # ── md5 format everywhere one is declared ─────────────────────────────
+    md5_fields = [("graph.file_md5", md.graph_file_md5),
+                  ("graph.reference.fasta_md5", md.reference_fasta_md5),
+                  ("graph.deconstruct_vcf_md5", md.graph_deconstruct_vcf_md5)]
+    for fname, value in md5_fields:
+        if value and not sub_mod.is_md5(value):
+            out.append(_f("VALIDATE.SUBMISSION.MD5", Status.FAIL,
+                          "E_SUBMISSION_MD5_FORMAT", lang, observed=value,
+                          detail=f"{fname} is {value!r}, not 32 hex digits"))
+    for s in md.samples:
+        for hap, value in (s.assembly_md5 or {}).items():
+            if value and not sub_mod.is_md5(value):
+                out.append(_f("VALIDATE.SUBMISSION.MD5", Status.FAIL,
+                              "E_SUBMISSION_MD5_FORMAT", lang, sample=s.name,
+                              observed=value,
+                              detail=f"sample {s.name} haplotype {hap} "
+                                     f"assembly_md5 is {value!r}, not 32 hex "
+                                     f"digits"))
+
+    # ── BioSample format ──────────────────────────────────────────────────
+    for s in md.samples:
+        value = str(s.biosample_accession or "").strip()
+        if value and not sub_mod.is_biosample(value):
+            out.append(_f("VALIDATE.SUBMISSION.BIOSAMPLE", Status.FAIL,
+                          "E_SUBMISSION_BIOSAMPLE_FORMAT", lang, sample=s.name,
+                          observed=value,
+                          detail=f"sample {s.name}: BioSample accession "
+                                 f"{value!r} is not SAMC + 4-7 characters"))
+
+    # ── submission names: suffix rule and the BioProject it triggers ──────
+    for s, hap in _iter_sample_haps(md):
+        name = sub_mod.submission_name(s.name, hap, s.assembly_name)
+        haplotype_level = (len(s.haplotypes) > 1 or (s.ploidy or 1) > 1
+                           or bool(s.haplotype_bioproject))
+        if haplotype_level and not sub_mod.is_haplotype_name(name):
+            out.append(_f("VALIDATE.SUBMISSION.NAME_SUFFIX", Status.FAIL,
+                          "E_SUBMISSION_NAME_SUFFIX", lang, sample=s.name,
+                          observed=name,
+                          threshold="/".join(sub_mod.HAPLOTYPE_NAME_SUFFIXES),
+                          detail=f"sample {s.name} haplotype {hap}: submission "
+                                 f"name {name!r} does not end with a haplotype "
+                                 f"suffix"))
+        if sub_mod.is_haplotype_submission(s.name, hap, s.assembly_name) \
+                and not str(s.haplotype_bioproject or "").strip():
+            out.append(_f("VALIDATE.SUBMISSION.CONDITION", Status.FAIL,
+                          "E_SUBMISSION_CONDITION_UNMET", lang, sample=s.name,
+                          observed="samples[].haplotype_bioproject",
+                          detail=f"sample {s.name} haplotype {hap}: submission "
+                                 f"name {name!r} marks haplotype-level data, "
+                                 f"which makes haplotype_bioproject required"))
+
+    # ── optional fields left empty: a note, not a problem ─────────────────
+    empty_optional = [f.path for f in sub_mod.fields_for("optional")
+                      if not _submission_scalar(md, sub, f.path)]
+    if empty_optional:
+        out.append(_f("VALIDATE.SUBMISSION.EMPTY", Status.WARN,
+                      "W_SUBMISSION_FIELD_EMPTY", lang,
+                      observed=empty_optional,
+                      detail="optional submission field(s) left empty: "
+                             + ", ".join(empty_optional)))
+
+    if not out:
+        out.append(Finding(
+            check_id="VALIDATE.SUBMISSION", status=Status.PASS, reason_code="",
+            message="submission metadata is complete"))
+    return out
+
+
+def _iter_sample_haps(md: Metadata):
+    from ..metadata import iter_haplotypes
+
+    return iter_haplotypes(md)
+
+
+def _submission_scalar(md: Metadata, sub, path: str) -> str:
+    """The value of a file-level submission field (``""`` for anything else)."""
+    mapping = {
+        "graph.build_parameters": md.graph_build_parameters,
+        "graph.build_version": md.build_version,
+        "graph.gbz_index": md.graph_gbz_index,
+        "graph.clip": "true" if md.graph_clip else "",
+        "graph.toolchain": md.graph_toolchain,
+        "graph.deconstruct_vcf": md.graph_deconstruct_vcf,
+        "graph.deconstruct_vcf_md5": md.graph_deconstruct_vcf_md5,
+    }
+    return str(mapping.get(path, "") or "")
+
 
 def run(args, cfg: Dict[str, Any], logger, ckpt) -> ModuleResult:
     """Implement ``pgqc validate``."""
@@ -622,6 +860,9 @@ def run(args, cfg: Dict[str, Any], logger, ckpt) -> ModuleResult:
         res.findings.extend(check_reference(md, idx, lang))
         res.findings.extend(check_reference_fasta(md, idx, info, lang, backbone))
         res.findings.extend(check_assemblies(md, idx, scheme, lang))
+
+    # 3b. submission completeness (only when a submission: block is declared)
+    res.findings.extend(check_submission(md, idx, lang))
 
     # 4. databases -- only the ones this run will read
     keys = required_databases(md, idx, backbone)

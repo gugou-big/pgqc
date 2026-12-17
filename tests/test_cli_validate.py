@@ -134,7 +134,10 @@ def test_clean_graph_fails_only_on_the_unconfigured_databases(tmp_path):
     code, out = _validate(tmp_path)
     data = _summary(out)
     assert data["status"] == "FAIL"
-    assert _codes(data) == {"E_DB_MISSING", "NA_NO_ASSEMBLY"}
+    # NA_SUBMISSION_NOT_REQUESTED is the normal state for a QC run: the
+    # metadata declares no submission: block, so submission fields are not checked.
+    assert _codes(data) == {"E_DB_MISSING", "NA_NO_ASSEMBLY",
+                            "NA_SUBMISSION_NOT_REQUESTED"}
     # a check that FAILed is exit 2; exit 3 would mean the run itself broke
     assert code == EXIT_FAIL
 
