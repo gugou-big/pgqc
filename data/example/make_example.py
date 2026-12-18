@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""Generate the pgqc example dataset.
+"""Build a small pgqc example dataset from a real reference region.
 
-A tiny synthetic pangenome, built so that every pgqc command has something to
-read and a known defect (or known clean state) to report.  Nothing is
-downloaded and nothing is derived from real sequence: the DNA is produced by a
-small linear congruential generator defined in this file, and the taxonomy
-subset is the real NCBI lineage of *Homo sapiens* cut down to the 32 nodes a
-run touches.
+The dataset exists to show, with data small enough to read by eye, what each
+pgqc command takes as input, which parameters it exposes and what it writes.
+It is meant to be run **with the real tools and the real databases configured**
+-- ``vg``, ``odgi``, ``sourmash``, ``sylph``, ``samtools``, ``kmc``, FCS-GX --
+because a run in which everything is skipped teaches nothing about the steps.
+
+What it is
+----------
+A slice of a real reference assembly (by default a 100 kb window of CHM13
+chr1), turned into a small variation graph with two bubbles: one SNP and one
+short insertion.  The reference path and three sample paths walk it.  Because
+the sequence is genuinely human, QC1's containment against an external human
+assembly behaves as it does on real data instead of collapsing to zero.
 
 Two variants:
 
 ``clean``
-    Every check that can run without an external tool should pass.
+    Every check that runs should pass, so a normal result can be recognised.
 
 ``defective``
     Six defects, each planted in exactly one place so that a reported problem
@@ -20,48 +27,59 @@ Two variants:
     ============================  ==========================================
     planted                       check it is meant to trigger
     ============================  ==========================================
-    ``s9``: no link, no path      ``stats`` isolated nodes (FAIL)
-    self-loop on ``s7``           ``stats`` self-loop fraction (WARN)
+    a segment with no link, no    ``stats`` isolated nodes (FAIL)
+    path
+    a self-loop                   ``stats`` self-loop fraction (WARN)
     reference FASTA 10% shorter   ``validate`` reference length (WARN)
-    ``HG3#1#chr1`` = 150 bp       ``qc5`` short sequence (FAIL)
-    HG3 haploid size 150 bp       ``qc4`` genome size (FAIL)
-    ``HG1_h1.fa`` = both alleles  ``qc3`` length ratio (WARN, needs ``vg``)
+    one sample path of 150 bp     ``qc5`` short sequence (FAIL)
+    a sample whose size is 150 bp ``qc4`` genome size (FAIL)
+    ``HG1_h1.fa`` = both alleles  ``qc3`` length ratio (WARN)
     ============================  ==========================================
 
-Usage::
+The GFA this writes is one ``vg`` and ``odgi`` both accept: segment ids are
+integers (odgi parses them with ``stol``) and every walk step carries an
+orientation (``vg`` requires the ``+``/``-`` terminator).  ``pgqc validate``
+checks both rules, so a file that would break ``prepare`` is reported in
+seconds rather than hours into a run.
 
-    python3 make_example.py --outdir /tmp/pgqc_example --variant clean
-    python3 make_example.py --outdir /tmp/pgqc_example --variant defective
+Usage
+-----
+::
 
-Then, from anywhere::
+    python3 make_example.py --outdir /tmp/pgqc_example \\
+        --reference /disk/gulin/guoxin/data/chm13_v2.0.fa \\
+        --region chr1:1000000-1100000 --variant clean
 
-    pgqc validate --metadata /tmp/pgqc_example/metadata.yaml \\
-                  --config   /tmp/pgqc_example/config.yaml \\
-                  --outdir   /tmp/pgqc_example/out --skip-resources
+    python3 make_example.py --outdir /tmp/pgqc_example \\
+        --reference /disk/gulin/guoxin/data/chm13_v2.0.fa \\
+        --region chr1:1000000-1100000 --variant defective
 
-Relative paths in the generated ``config.yaml`` resolve against the directory
-holding that file, so the dataset can be moved or run from any directory.
+Then run pgqc against it -- see ``README.md`` next to this file for the
+per-step walk-through, and ``docs/DEPLOY.md`` for the tool and database setup.
 
-Only the Python standard library is used, and the generator is deterministic:
-the same ``--seed`` produces byte-identical files on every platform and Python
-version (the PRNG below is spelled out rather than taken from ``random``, whose
-stream is not guaranteed across versions).
+Only the Python standard library is used.  The output is deterministic for a
+given reference, region and seed.
 """
 
 from __future__ import annotations
 
 import argparse
+import gzip
 import os
 import sys
 
-LOCUS = 600                 # reference locus length, bp
-SNP_AT = 250                # 0-based locus position of the SNP
-INS_AFTER = 460             # insertion goes after this locus position
-INS_LEN = 30
-LINE = 60                   # FASTA line width
+DEFAULT_LENGTH = 100_000     # bp of reference to slice
+LINE = 60                    # FASTA line width
+
+#: How the locus is cut into segments.  Positions are 0-based offsets into the
+#: sliced region; ``bubble`` marks the two places where the graph branches.
+SNP_AT = 0.45                # fraction of the locus
+INS_AFTER = 0.75             # fraction of the locus
+INS_LEN = 30                 # bp inserted on the alternate allele
 
 #: The real NCBI lineage of Homo sapiens (taxdump of 2026-12-02), root first:
-#: ``(taxid, parent_taxid, rank, division_id)``.
+#: ``(taxid, parent_taxid, rank, division_id)``.  A run resolves the declared
+#: species through these nodes, so the subset has to be the true lineage.
 NODES = [
     (1, 1, "no rank", 8),
     (131567, 1, "cellular root", 8),
@@ -124,9 +142,9 @@ DIVISIONS = [
 class Rng:
     """A 32-bit linear congruential generator.
 
-    Spelled out so the sequences are identical on every Python version; the
-    ``random`` module's stream is not guaranteed to be stable across releases,
-    and this dataset's expected lengths are documented.
+    Spelled out rather than taken from ``random``, whose stream is not
+    guaranteed stable across Python versions: the planted variants must be the
+    same on every machine, or ``PLANTED.tsv`` stops describing the data.
     """
 
     def __init__(self, seed: int):
@@ -146,74 +164,150 @@ class Rng:
         return "ACGT"[("ACGT".index(b) + 1 + self.below(3)) % 4]
 
 
-def revcomp(s: str) -> str:
-    return s.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+# ── reading the reference ────────────────────────────────────────────────────
+
+def parse_region(region: str) -> tuple[str, int, int]:
+    """``chr1:1000000-1100000`` -> ``("chr1", 1000000, 1100000)``, end exclusive.
+
+    1-based start, end exclusive, i.e. exactly what ``samtools faidx
+    chr1:1000000-1100000`` returns, so a user who copies a region out of a
+    ``.fai``-based command gets the same sequence this generator slices.
+    """
+    try:
+        contig, span = region.split(":")
+        start, end = span.replace(",", "").split("-")
+        s, e = int(start), int(end)
+    except ValueError:
+        raise SystemExit(f"--region must look like chr1:1000000-1100000, got {region!r}")
+    if s < 1 or e <= s:
+        raise SystemExit(f"--region must be 1-based with end > start, got {region!r}")
+    return contig, s, e
+
+
+def read_region(path: str, contig: str, start: int, end: int) -> str:
+    """Slice ``[start, end)`` out of a FASTA, plain or gzipped.
+
+    Streams rather than loading the assembly: CHM13 is 3 Gb and only 100 kb is
+    wanted.  ``N`` is rejected because a window full of gaps would make the
+    containment and k-mer checks meaningless.
+    """
+    opener = gzip.open if path.endswith(".gz") else open
+    want = end - start
+    last = end - 1                          # 1-based inclusive position of the last wanted base
+    seq_parts: list[str] = []
+    seen = False
+    pos = 0                                  # 1-based position within the contig
+    with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if line.startswith(">"):
+                name = line[1:].strip().split()[0]
+                if seen:
+                    break                     # the wanted contig is finished
+                seen = (name == contig)
+                continue
+            if not seen:
+                continue
+            s = line.strip().upper()
+            if not s:
+                continue
+            line_start = pos + 1
+            line_end = pos + len(s)
+            pos = line_end
+            if line_end < start or line_start > last:
+                continue
+            # [start, end) in 1-based coordinates, matching samtools faidx.
+            lo = max(start, line_start) - line_start
+            hi = min(last, line_end) - line_start + 1
+            seq_parts.append(s[lo:hi])
+
+    if not seq_parts:
+        raise SystemExit(
+            f"contig {contig!r} not found in {path}, or the region is past its end")
+    seq = "".join(seq_parts)
+    if len(seq) != want:
+        raise SystemExit(
+            f"asked for {want} bp of {contig}:{start}-{end} but read {len(seq)} bp; "
+            f"the contig may be shorter than {end}")
+    n_frac = seq.count("N") / len(seq)
+    if n_frac > 0.05:
+        raise SystemExit(
+            f"{n_frac:.1%} of {contig}:{start}-{end} is N; pick a window with real "
+            f"sequence, otherwise containment and k-mer checks mean nothing")
+    return seq
 
 
 # ── the graph ───────────────────────────────────────────────────────────────
 
-def build_segments(seed: int) -> dict:
-    """The locus split into segments, with the two bubbles.
+def build_segments(ref: str, seed: int) -> tuple[dict[str, str], list[str]]:
+    """Cut the locus into segments, with the two bubbles.
 
-    ``s1``/``s4``/``s7`` are shared, ``s2``/``s3`` are the SNP alleles and
-    ``s5``/``s6`` the insertion alleles.  Every segment is at least 60 bp, so no
-    path built from them is short unless one is deliberately made of a single
-    short segment.
+    Segment ids are integers: ``odgi`` parses a segment name with ``stol`` and
+    exits on anything else.  The first element of the returned mapping is the
+    order the segments are written in.
     """
     rng = Rng(seed)
-    ref = rng.seq(LOCUS)
+    n = len(ref)
+    snp_at = int(n * SNP_AT)
+    ins_after = int(n * INS_AFTER)
+    if snp_at < 100 or ins_after - snp_at < 100 or n - ins_after < 100:
+        raise SystemExit(
+            f"the region is too short ({n} bp) to hold two bubbles with "
+            f"100 bp flanks; use --length 1000 or more")
 
-    s1 = ref[0:200]
-    s2 = ref[200:260]
-    s3 = s2[:SNP_AT - 200] + rng.other_base(s2[SNP_AT - 200]) + s2[SNP_AT - 199:]
-    s4 = ref[260:400]
-    s5 = ref[400:INS_AFTER]
-    s6 = s5 + rng.seq(INS_LEN)
-    s7 = ref[INS_AFTER:LOCUS]
+    s1 = ref[: snp_at - 50]
+    s2 = ref[snp_at - 50: snp_at + 50]                    # reference allele
+    s3 = s2[:50] + rng.other_base(s2[50]) + s2[51:]        # alternate allele
+    s4 = ref[snp_at + 50: ins_after]
+    s5 = ref[ins_after: ins_after + 100]                   # reference allele
+    s6 = s5 + rng.seq(INS_LEN)                             # insertion allele
+    s7 = ref[ins_after + 100:]
 
-    return {"ref": ref, "s1": s1, "s2": s2, "s3": s3, "s4": s4,
-            "s5": s5, "s6": s6, "s7": s7}
+    segs = {"1": s1, "2": s2, "3": s3, "4": s4, "5": s5, "6": s6, "7": s7}
+    order = ["1", "2", "3", "4", "5", "6", "7"]
+    return segs, order
 
 
-def graph_text(seg: dict, variant: str, seed: int) -> tuple[str, dict]:
+def graph_text(segs: dict[str, str], order: list[str], variant: str, seed: int
+               ) -> tuple[str, dict]:
     """``(GFA text, facts)`` for one variant."""
-    order = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"]
-    links = [("s1", "s2"), ("s1", "s3"), ("s2", "s4"), ("s3", "s4"),
-             ("s4", "s5"), ("s4", "s6"), ("s5", "s7"), ("s6", "s7")]
+    links = [("1", "2"), ("1", "3"), ("2", "4"), ("3", "4"),
+             ("4", "5"), ("4", "6"), ("5", "7"), ("6", "7")]
     paths = [
-        ("CHM13#0#chr1", ["s1", "s2", "s4", "s5", "s7"]),   # reference
-        ("HG1#1#chr1", ["s1", "s3", "s4", "s6", "s7"]),     # SNP alt + insertion
-        ("HG1#2#chr1", ["s1", "s2", "s4", "s5", "s7"]),
-        ("HG2#1#chr1", ["s1", "s2", "s4", "s5", "s7"]),
-        ("HG2#2#chr1", ["s1", "s3", "s4", "s5", "s7"]),
+        ("CHM13#0#chr1", ["1", "2", "4", "5", "7"]),   # reference
+        ("HG1#1#chr1", ["1", "3", "4", "6", "7"]),     # SNP alt + insertion
+        ("HG1#2#chr1", ["1", "2", "4", "5", "7"]),
+        ("HG2#1#chr1", ["1", "2", "4", "5", "7"]),
+        ("HG2#2#chr1", ["1", "3", "4", "5", "7"]),
     ]
-    extra_segments: dict[str, str] = {}
+    extra: dict[str, str] = {}
     if variant == "defective":
         rng = Rng(seed + 1000)
-        # a segment that is in no link and in no path: an isolated node
-        extra_segments["s9"] = rng.seq(120)
-        # a short path of its own, for QC5 and QC4
-        extra_segments["s8"] = rng.seq(150)
-        paths.append(("HG3#1#chr1", ["s8"]))
-        links.append(("s7", "s7"))                          # self-loop
+        # 8: in no link and in no path -> an isolated node for stats
+        extra["8"] = rng.seq(120)
+        # 9: a short path of its own, for qc5 and qc4
+        extra["9"] = rng.seq(150)
+        paths.append(("HG3#1#chr1", ["9"]))
+        links.append(("7", "7"))                        # self-loop
 
     lines = ["H\tVN:Z:1.0"]
     for name in order:
-        lines.append(f"S\t{name}\t{seg[name]}")
-    for name in sorted(extra_segments):
-        lines.append(f"S\t{name}\t{extra_segments[name]}")
+        lines.append(f"S\t{name}\t{segs[name]}")
+    for name in sorted(extra):
+        lines.append(f"S\t{name}\t{extra[name]}")
     for a, b in links:
         lines.append(f"L\t{a}\t+\t{b}\t+\t0M")
     for name, walk in paths:
-        lines.append(f"P\t{name}\t{','.join(walk)}\t*")
+        # Every step carries an orientation: vg's parser stops at a bare name
+        # with "Expected terminator in +- while parsing name of visited node".
+        lines.append(f"P\t{name}\t{','.join(s + '+' for s in walk)}\t*")
 
     def walk_seq(walk):
-        return "".join(seg[s] if s in seg else extra_segments[s] for s in walk)
+        return "".join(segs[s] if s in segs else extra[s] for s in walk)
 
     facts = {
         "reference_path": walk_seq(paths[0][1]),
         "paths": {name: walk_seq(walk) for name, walk in paths},
-        "n_segments": len(order) + len(extra_segments),
+        "n_segments": len(order) + len(extra),
         "n_links": len(links),
         "n_paths": len(paths),
     }
@@ -229,26 +323,23 @@ def write(path: str, text: str) -> None:
 
 
 def write_fasta(path: str, name: str, seq: str) -> None:
-    """A FASTA and the ``.fai`` samtools would write for it.
+    """A FASTA plus the ``.fai`` samtools would write for it.
 
-    The index is written so that no samtools is needed to read the file's
-    lengths; it is computed here rather than copied, so it cannot disagree with
-    the sequence.
+    The index is computed here rather than copied, so it cannot disagree with
+    the sequence; pgqc reads it to get lengths without needing samtools.
     """
     header = f">{name}\n"
     body = "\n".join(seq[i:i + LINE] for i in range(0, len(seq), LINE)) + "\n"
     write(path, header + body)
     offset = len(header.encode("ascii"))
-    write(path + ".fai",
-          f"{name}\t{len(seq)}\t{offset}\t{LINE}\t{LINE + 1}\n")
+    write(path + ".fai", f"{name}\t{len(seq)}\t{offset}\t{LINE}\t{LINE + 1}\n")
 
 
 def write_taxdump(directory: str) -> None:
     """``nodes.dmp`` / ``names.dmp`` / ``division.dmp`` in the real layout.
 
     ``nodes.dmp`` carries the same 13 pipe-separated fields as the NCBI dump;
-    pgqc reads the first three and the fifth (the division id), and the rest are
-    written so the file is not misleadingly short.
+    pgqc reads the first three and the fifth (the division id).
     """
     nodes = []
     for taxid, parent, rank, division in NODES:
@@ -256,64 +347,65 @@ def write_taxdump(directory: str) -> None:
                   "1", "1", "1", "0", "0", "0", "0", "0"]
         nodes.append("\t|\t".join(fields) + "\t|\n")
     write(os.path.join(directory, "nodes.dmp"), "".join(nodes))
-
     names = [f"{taxid}\t|\t{name}\t|\t\t|\tscientific name\t|\n"
              for taxid, name in sorted(NAMES.items())]
     write(os.path.join(directory, "names.dmp"), "".join(names))
-
     divisions = [f"{i}\t|\t{code}\t|\t{name}\t|\t \t|\n"
                  for i, code, name in DIVISIONS]
     write(os.path.join(directory, "division.dmp"), "".join(divisions))
 
 
-def write_genome_size(path: str) -> None:
-    """A fictional range sized for this graph, not a human genome.
+def write_genome_size(path: str, haploid_bp: int) -> None:
+    """A range sized for THIS example, not for a human genome.
 
-    The clean variant's haploid sizes are 615 bp (HG1: 630 + 600 over two
-    paths) and 600 bp (HG2), so 500-800 bp brackets both.  The defective
-    variant adds HG3 at 150 bp, which is below the range on purpose.
+    The real NCBI table puts Homo sapiens at 2.7-3.4 Gb, which a 100 kb example
+    sample can never reach -- every sample would FAIL and the step would teach
+    nothing.  Point ``databases.genome_size`` at the NCBI file to see that
+    behaviour instead; it is the honest result for a slice.
     """
+    lo = int(haploid_bp * 0.8)
+    hi = int(haploid_bp * 1.2)
     write(path,
-          "#taxid\tmin_ungapped_length\tmax_ungapped_length\t"
+          "# Example-sized range, NOT the NCBI table (see make_example.py).\n"
+          "#species_taxid\tmin_ungapped_length\tmax_ungapped_length\t"
           "expected_ungapped_length\tnumber_of_genomes\tmethod_determined\n"
-          "9606\t500\t800\t600\t2\treported\n")
+          f"9606\t{lo}\t{hi}\t{haploid_bp}\t2\texample\n")
 
 
-def write_metadata(path: str, variant: str) -> None:
+def write_metadata(path: str, variant: str, contig: str) -> None:
     samples = [
         "  - name: HG1",
         "    ploidy: 2",
-        "    haplotypes: [\"1\", \"2\"]",
+        '    haplotypes: ["1", "2"]',
         "    assembly:",
-        "      \"1\": HG1_h1.fa",
-        "      \"2\": HG1_h2.fa",
+        '      "1": HG1_h1.fa',
+        '      "2": HG1_h2.fa',
         "  - name: HG2",
         "    ploidy: 2",
-        "    haplotypes: [\"1\", \"2\"]",
+        '    haplotypes: ["1", "2"]',
     ]
     if variant == "defective":
-        samples += ["  - name: HG3", "    ploidy: 1",
-                    "    haplotypes: [\"1\"]"]
+        samples += ["  - name: HG3", "    ploidy: 1", '    haplotypes: ["1"]']
     write(path, "\n".join([
-        "# pgqc example dataset (%s variant) -- generated by make_example.py" % variant,
+        f"# pgqc example ({variant}) -- generated by make_example.py",
         "schema_version: 1",
         "",
         "species:",
-        "  name: Homo sapiens        # the real NCBI lineage is in taxdump/",
+        "  name: Homo sapiens",
         "  taxid: 9606",
         "",
         "graph:",
         "  file: graph.gfa",
         "  file_format: gfa",
         "  path_lines: P",
-        "  build_method: synthetic-example",
+        "  build_method: pgqc-example",
         '  build_version: "1"',
         "  reference:",
         "    name: CHM13",
         "    fasta: reference.fa",
         "",
         "naming:",
-        "  scheme: pansn             # SAMPLE#HAP#CONTIG; the reference is HAP 0",
+        "  scheme: pansn            # SAMPLE#HAP#CONTIG; the reference is HAP 0",
         "",
         "samples:",
         *samples,
@@ -326,85 +418,125 @@ def write_metadata(path: str, variant: str) -> None:
     ]))
 
 
-def write_config(path: str) -> None:
+def write_config(path: str, data_dir: str, haploid_bp: int,
+                 external_ref: str) -> None:
+    """A config that points at the REAL databases, not at empty strings.
+
+    Everything except the genome-size table is the production path, so the run
+    exercises the same code a real submission would.  The two example-only
+    values are marked: the genome-size range (sized for a 100 kb slice) and
+    ``qc1.scaled`` (a 100 kb sample cannot yield 2,000 hashes at the default
+    scaled=30,000, which is a 60 Mb sample).
+    """
+    d = data_dir.rstrip("/")
+    # ~len/scaled hashes: keep the sketch above min_sketch_size for this slice
+    scaled = max(100, int(haploid_bp / 500))
     write(path, "\n".join([
         "# pgqc example configuration.",
         "#",
-        "# Relative paths are resolved against the directory holding THIS file,",
-        "# so the dataset can be moved or run from any working directory.",
+        "# Relative paths resolve against the directory holding THIS file, so",
+        "# the dataset can be moved or run from any working directory.",
         "#",
-        "# Only the two databases this example can ship are configured.  The",
-        "# sylph, FCS-GX and UniVec databases are deliberately left empty:",
-        "# 'pgqc validate' then reports E_DB_MISSING for each of them, which is",
-        "# the expected outcome for a dataset that does not ship 464 GiB of",
-        "# reference data -- not a defect of the example.",
+        "# The databases are the REAL ones, so every step runs for real.  Two",
+        "# values are example-only and marked below.",
         "databases:",
-        "  taxdump: taxdump",
-        "  genome_size: genome_size.tsv",
+        f"  taxdump: {d}/ncbi_taxonomy",
+        f"  sylph_gtdb: {d}/gtdb-r232-c200-dbv2.syl2db",
+        f"  sylph_euk: {d}/euk_db.syldb",
+        "  sylph_viral: \"\"          # off by default (see docs/DEPLOY.md)",
+        f"  fcs_gx: {d}/all.gxi",
+        f"  univec: {d}/univec_db/UniVec.fa   # the FASTA, not the .npz",
+        "  genome_size: genome_size.tsv      # EXAMPLE-ONLY range, see below",
+        "",
+        "qc1:",
+        "  taxonomy_gtdb: %s/species_db/gtdb-taxonomy.tsv" % d,
+        "  taxonomy_euk: %s/species_db/euk/taxonomy.tsv" % d,
+        "  # An EXTERNAL assembly of the declared species.  Never the graph's own",
+        "  # reference: containment of a sample in the pangenome that contains it",
+        "  # is circular and always ~1.0.  The whole assembly is used, so the",
+        "  # example graph is a slice of it rather than the reference itself.",
+        f"  reference_fasta: {external_ref}",
+        f"  # EXAMPLE-ONLY: scaled=30000 needs a 60 Mb sample for 2,000 hashes;",
+        f"  # this slice is {haploid_bp} bp, so the scale is lowered to keep the",
+        f"  # sketch meaningful.  A real run uses the default.",
+        f"  scaled: {scaled}",
         "",
         "qc4:",
         "  genome_size_db:",
         "    backend: tsv",
         "    tsv: genome_size.tsv",
         "",
-        "# Containment needs an EXTERNAL assembly of the declared species.  The",
-        "# graph's own reference would make the check circular, so it is left",
-        "# unset and QC1 reports NA rather than a meaningless pass.",
-        "qc1:",
-        '  reference_fasta: ""',
-        "",
     ]))
 
 
-def write_planted(path: str, variant: str, facts: dict) -> None:
-    """What was planted, in a form a test can read.
+def write_planted(path: str, variant: str) -> None:
+    """What was planted, and which check each defect is meant to exercise.
 
     This states what the generator did, not what pgqc will say about it: the
-    second column is the check each defect is *meant* to exercise.
+    second column is the step a user should look at.
     """
     rows = ["#variant\tplanted\twhere\tmeant_to_exercise"]
     if variant == "clean":
         rows.append("clean\tnone\t-\tno defect is planted")
     else:
         rows += [
-            "defective\tisolated node s9 (no link, no path)\tgraph.gfa\t"
+            "defective\tsegment 8 in no link and no path\tgraph.gfa\t"
             "stats: isolated nodes",
-            "defective\tself-loop on s7\tgraph.gfa\tstats: self-loop fraction",
+            "defective\tself-loop on segment 7\tgraph.gfa\tstats: self-loop fraction",
             "defective\treference FASTA 10% shorter than the reference path\t"
             "reference.fa\tvalidate: reference length",
             "defective\tHG3#1#chr1 is 150 bp\tgraph.gfa\tqc5: short sequence",
             "defective\tHG3 haploid size is 150 bp\tmetadata.yaml\t"
             "qc4: genome size",
             "defective\tHG1_h1.fa holds both HG1 alleles (merged diploid)\t"
-            "HG1_h1.fa\tqc3: length ratio (needs vg)",
+            "HG1_h1.fa\tqc3: length ratio",
         ]
     write(path, "\n".join(rows) + "\n")
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--outdir", required=True,
                     help="directory to write the dataset into (created if absent)")
+    ap.add_argument("--reference", required=True,
+                    help="reference FASTA to slice (plain or .gz), "
+                         "e.g. /disk/gulin/guoxin/data/chm13_v2.0.fa")
+    ap.add_argument("--region", default=None,
+                    help="chr1:1000000-1100000 (1-based, end exclusive); "
+                         "default: the first --length bp of --contig")
+    ap.add_argument("--contig", default="chr1",
+                    help="contig to slice when --region is not given")
+    ap.add_argument("--length", type=int, default=DEFAULT_LENGTH,
+                    help=f"bp to slice when --region is not given (default {DEFAULT_LENGTH})")
+    ap.add_argument("--data-dir", default="/disk/gulin/guoxin/data",
+                    help="server data directory holding the databases; written "
+                         "into config.yaml as absolute paths")
     ap.add_argument("--variant", choices=("clean", "defective"), default="clean")
-    ap.add_argument("--seed", type=int, default=20261217,
-                    help="PRNG seed; the same seed gives byte-identical files")
+    ap.add_argument("--seed", type=int, default=20261218,
+                    help="PRNG seed for the planted variants")
     args = ap.parse_args(argv)
 
+    if args.region:
+        contig, start, end = parse_region(args.region)
+    else:
+        contig, start, end = args.contig, 1, 1 + args.length
+
     out = os.path.abspath(args.outdir)
-    seg = build_segments(args.seed)
-    gfa, facts = graph_text(seg, args.variant, args.seed)
+    ref = read_region(args.reference, contig, start, end)
+    segs, order = build_segments(ref, args.seed)
+    gfa, facts = graph_text(segs, order, args.variant, args.seed)
 
     write(os.path.join(out, "graph.gfa"), gfa)
     write_taxdump(os.path.join(out, "taxdump"))
-    write_genome_size(os.path.join(out, "genome_size.tsv"))
 
     # The reference FASTA is the reference path itself, except in the defective
-    # variant where it is 10% shorter (a different assembly release, or a build
-    # that dropped sequence): the mismatch validate is meant to report.
+    # variant where it is 10% shorter: the mismatch validate is meant to report.
     ref_seq = facts["reference_path"]
     if args.variant == "defective":
         ref_seq = ref_seq[: int(len(ref_seq) * 0.9)]
-    write_fasta(os.path.join(out, "reference.fa"), "chr1", ref_seq)
+    write_fasta(os.path.join(out, "reference.fa"), contig, ref_seq)
 
     # HG1#2 is always exactly its graph path.  HG1#1 is too, except in the
     # defective variant where it is both HG1 alleles concatenated: a merged
@@ -413,27 +545,31 @@ def main(argv=None) -> int:
     h2 = facts["paths"]["HG1#2#chr1"]
     if args.variant == "defective":
         h1 = h1 + h2
-    write_fasta(os.path.join(out, "HG1_h1.fa"), "chr1", h1)
-    write_fasta(os.path.join(out, "HG1_h2.fa"), "chr1", h2)
+    write_fasta(os.path.join(out, "HG1_h1.fa"), contig, h1)
+    write_fasta(os.path.join(out, "HG1_h2.fa"), contig, h2)
 
-    write_metadata(os.path.join(out, "metadata.yaml"), args.variant)
-    write_config(os.path.join(out, "config.yaml"))
-    write_planted(os.path.join(out, "PLANTED.tsv"), args.variant, facts)
+    haploid = len(facts["paths"]["HG2#1#chr1"])
+    write_genome_size(os.path.join(out, "genome_size.tsv"), haploid)
+    write_metadata(os.path.join(out, "metadata.yaml"), args.variant, contig)
+    write_config(os.path.join(out, "config.yaml"), args.data_dir, haploid,
+                 os.path.abspath(args.reference))
+    write_planted(os.path.join(out, "PLANTED.tsv"), args.variant)
 
-    print(f"variant: {args.variant}  seed: {args.seed}")
-    print(f"outdir:  {out}")
-    print(f"graph:   {facts['n_segments']} segments, {facts['n_links']} links, "
+    print(f"variant:   {args.variant}  seed: {args.seed}")
+    print(f"outdir:    {out}")
+    print(f"source:    {args.reference}  {contig}:{start}-{end}  ({len(ref):,} bp)")
+    print(f"graph:     {facts['n_segments']} segments, {facts['n_links']} links, "
           f"{facts['n_paths']} paths")
     for name, seq in sorted(facts["paths"].items()):
-        print(f"  path {name:<16} {len(seq):>5} bp")
-    print(f"  reference.fa       {len(ref_seq):>5} bp")
-    print(f"  HG1_h1.fa          {len(h1):>5} bp")
-    print(f"  HG1_h2.fa          {len(h2):>5} bp")
+        print(f"  path {name:<16} {len(seq):>7,} bp")
+    print(f"  reference.fa       {len(ref_seq):>7,} bp")
+    print(f"  HG1_h1.fa          {len(h1):>7,} bp")
+    print(f"  HG1_h2.fa          {len(h2):>7,} bp")
     print("files:")
     for root, _dirs, files in os.walk(out):
         for f in sorted(files):
             p = os.path.join(root, f)
-            print("  %-34s %7d bytes"
+            print("  %-34s %9d bytes"
                   % (os.path.relpath(p, out).replace(os.sep, "/"),
                      os.path.getsize(p)))
     return 0

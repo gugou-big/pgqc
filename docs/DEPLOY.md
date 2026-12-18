@@ -6,11 +6,10 @@
 
 ---
 
-## 0. 先读这三条
+## 0. 先读这两条
 
-1. **`run_gx` 在服务器上不是可执行文件。** 现有环境里它是 `/home1/gulin/code/fcs-gx/dist/run_gx.py`，必须以 `python run_gx.py` 调用；pgqc 的 `tools.run_gx` 只能是单个命令。**必须先按 §2.2 建一个 wrapper**，否则 QC2 的 merge 模式会报 `command not found`。
-2. **QC4 的基因组大小表必须是解压后的纯文本。** `qc45_genome_size_check.py` 用 `open()` 读，不认 `.gz`。NCBI 的 `species_genome_size.txt.gz` 列布局与它完全一致（6 列、`#` 开头表头），解压即可直接用。
-3. **QC2 的 FCS-GX 步骤在这台机器上会非常慢。** 现有记录显示该机受 locked-memory 限制，无法让 ~470 GiB 的 gx 库常驻内存，研究代码是先把 FASTA 送到另一台机器筛查再取回报告（`fcs_remote.sh`）。pgqc 没有这个远程分支：它在本地直接调 `gx`。**跑 QC2 前先读 §5.3。**
+1. **QC4 的基因组大小表必须是解压后的纯文本。** `qc45_genome_size_check.py` 用 `open()` 读，不认 `.gz`。NCBI 的 `species_genome_size.txt.gz` 列布局与它完全一致（6 列、`#` 开头表头），解压即可直接用。
+2. **QC2 的 FCS-GX 步骤在这台机器上会非常慢。** 现有记录显示该机受 locked-memory 限制，无法让 ~470 GiB 的 gx 库常驻内存，研究代码是先把 FASTA 送到另一台机器筛查再取回报告（`fcs_remote.sh`）。pgqc 没有这个远程分支：它在本地直接调 `gx`。**跑 QC2 前先读 §5.3。**
 
 ---
 
@@ -38,10 +37,10 @@ python -m pip install -e ".[all]"
 python -m pgqc --version        # 期望：pgqc 0.1.0
 pgqc --version                  # 控制台脚本同样可用
 pgqc --help
-python -m pytest tests/ -q      # 期望：607 passed（本机无外部工具也能全过）
+python -m pytest tests/ -q      # 期望：609 passed（本机无外部工具也能全过）
 ```
 
-`pytest` 全过说明包本身完好。**它不说明外部工具可用**——测试全部用合成数据，不调 vg/gx。
+`pytest` 全过说明包本身完好。**它不说明外部工具可用**——测试用合成夹具，不调 vg/gx；外部工具是否可用由 §2.2 与 §3 的实际运行来确认。
 
 ### 1.3 不需要的东西
 
@@ -61,22 +60,11 @@ pgqc init --force        # 写出 pgqc-metadata.yaml 与 pgqc-config.yaml
 
 `pgqc-config.yaml` 是 `DEFAULTS` 的完整转储（含 `tools:`、`databases:`、`qc1`–`qc5`、`report`、`resources` 各段）。下面在此基础上改。
 
-### 2.2 工具路径（含 run_gx wrapper）
+### 2.2 工具路径
 
-服务器现状（`common.sh`）：conda 环境提供 `samtools / odgi / bgzip / tabix / sourmash / sylph / kmc / kmc_tools`；`vg` 是独立二进制；`gx` 与 `run_gx.py` 在 `GX_DIST` 下。
+服务器现状（`common.sh`）：conda 环境提供 `samtools / odgi / bgzip / tabix / sourmash / sylph / kmc / kmc_tools`；`vg` 是独立二进制；`gx` 与 `run_gx` 在 `GX_DIST` 下，均为可直接执行的文件（`run_gx` 不带 `.py` 后缀，与 `gx` 一样直接调用即可）。
 
-先建 wrapper：
-
-```bash
-mkdir -p /disk/gulin/guoxin/bin
-cat > /disk/gulin/guoxin/bin/run_gx <<'EOF'
-#!/usr/bin/env bash
-exec python /home1/gulin/code/fcs-gx/dist/run_gx.py "$@"
-EOF
-chmod +x /disk/gulin/guoxin/bin/run_gx
-```
-
-再在 `pgqc-config.yaml` 的 `tools:` 段写：
+在 `pgqc-config.yaml` 的 `tools:` 段写：
 
 ```yaml
 tools:
@@ -90,7 +78,7 @@ tools:
   bgzip: bgzip
   tabix: tabix
   gx: /home1/gulin/code/fcs-gx/dist/gx
-  run_gx: /disk/gulin/guoxin/bin/run_gx
+  run_gx: /home1/gulin/code/fcs-gx/dist/run_gx
 ```
 
 `tools:` 的值可以是命令名，也可以是绝对路径；缺工具的模块报 SKIPPED 并写明缺哪个，不会崩。
@@ -147,52 +135,58 @@ pgqc db check --config pgqc-config.yaml
 
 ---
 
-## 3. 测试一：示例数据（不需要任何外部工具）
+## 3. 测试一：示例数据（工具与数据库齐全时运行）
 
-示例数据是**合成的**，由 `data/example/make_example.py` 生成（纯标准库）。它给每个命令一点可读的东西和一处**已知**的缺陷，用来把结果和植入清单对照。
+示例数据由 `data/example/make_example.py` 从**真实参考区间**切出（默认 CHM13 chr1 的 100 kb），因此需要完整工具链与真实数据库——**它不是用来在无工具环境下跑通的**。逐步骤的输入 / 参数 / 输出说明见 [`data/example/README.md`](../data/example/README.md)，此处只给部署视角的流程。
 
 ```bash
 cd /disk/gulin/guoxin/code/pgqc
-python data/example/make_example.py --outdir /tmp/pgqc_example --variant defective
-python data/example/make_example.py --outdir /tmp/pgqc_example_clean --variant clean
 
-pgqc validate --metadata /tmp/pgqc_example/metadata.yaml \
-              --config   /tmp/pgqc_example/config.yaml \
-              --outdir   /tmp/pgqc_example/out --skip-resources
+python3 data/example/make_example.py \
+    --outdir    /disk/gulin/guoxin/result/example \
+    --reference /disk/gulin/guoxin/data/chm13_v2.0.fa \
+    --region    chr1:1000000-1100000 \
+    --data-dir  /disk/gulin/guoxin/data \
+    --variant   defective
+
+pgqc validate --metadata /disk/gulin/guoxin/result/example/metadata.yaml \
+              --config   /disk/gulin/guoxin/result/example/config.yaml \
+              --outdir   /disk/gulin/guoxin/result/example/out
 ```
 
-再跑整条流水线（示例不带 sylph/FCS-GX/UniVec 库，`qc1`/`qc2` 会 SKIPPED，这是预期的）：
+生成的 `config.yaml` 已指向 §2.3 表里的真实数据库，**不要再用 `pgqc init` 生成的骨架去覆盖它**。其中只有两个值是示例专用，文件里已标注：
+
+- `databases.genome_size`：按 100 kb 切片定的范围。换成 NCBI 原表（人 2.7–3.4 Gb）则每个样本都会 FAIL——那是切片图的真实结果，不是缺陷。
+- `qc1.scaled`：默认 `30000` 需要 60 Mb 样本才有 2,000 个 hash，示例调低以让 sketch 有意义。
+
+整条流水线：
 
 ```bash
-pgqc run --metadata /tmp/pgqc_example/metadata.yaml \
-         --config   /tmp/pgqc_example/config.yaml \
-         --outdir   /tmp/pgqc_example/out
+pgqc run --metadata /disk/gulin/guoxin/result/example/metadata.yaml \
+         --config   /disk/gulin/guoxin/result/example/config.yaml \
+         --outdir   /disk/gulin/guoxin/result/example/out
 ```
 
 ### 3.1 验收清单
 
-`/tmp/pgqc_example/PLANTED.tsv` 逐条列出植入的缺陷。**对照它检查报告**，不要凭印象判断：
+`PLANTED.tsv` 逐条列出植入的缺陷。**对照它检查报告**，不要凭印象判断：
 
 | 植入 | 位置 | 意在触发 |
 | :--- | :--- | :--- |
-| `s9` 无 link 无 path | `graph.gfa` | `stats` 孤立节点 |
-| `s7` 自环 | `graph.gfa` | `stats` 自环占比 |
-| 参考 FASTA 短 10%（540 bp） | `reference.fa` | `validate` 参考长度 |
+| segment `8` 无 link 无 path | `graph.gfa` | `stats` 孤立节点 |
+| segment `7` 自环 | `graph.gfa` | `stats` 自环占比 |
+| 参考 FASTA 短 10% | `reference.fa` | `validate` 参考长度 |
 | `HG3#1#chr1` 仅 150 bp | `graph.gfa` | `qc5` 短序列 |
 | HG3 单倍体大小 150 bp | `metadata.yaml` | `qc4` 基因组大小 |
-| `HG1_h1.fa` 为两条等位基因拼接（1230 bp） | `HG1_h1.fa` | `qc3` 长度比（**需 vg**） |
+| `HG1_h1.fa` 为两条等位基因拼接 | `HG1_h1.fa` | `qc3` 长度比 |
 
-### 3.2 预期行为（不是缺陷）
+某一步没报出对应缺陷，值得查：要么阈值抓不住它，要么那一步根本没跑。
 
-- **clean 变体的 `validate` 也不会全 PASS**：sylph / FCS-GX / UniVec 四个库未配置，报 `E_DB_MISSING`。示例不带 464 GiB 库，这是正确行为。
-- **QC1 报 NA 而非 PASS**：`qc1.reference_fasta` 故意留空。用图自身的参考做 containment 是循环论证。
-- **QC3 的植入缺陷需要 vg**：没有 vg 时 `qc3` 在长度门控之前就 SKIPPED。
-
-### 3.3 报告
+### 3.2 报告
 
 ```bash
-ls /tmp/pgqc_example/out/report.html      # 聚合报告，自包含双语
-cat /tmp/pgqc_example/out/summary.json    # 机器可读汇总
+ls /disk/gulin/guoxin/result/example/out/report.html      # 聚合报告，自包含双语
+cat /disk/gulin/guoxin/result/example/out/summary.json    # 机器可读汇总
 ```
 
 打开 `report.html` 请**实际点一次**语言切换按钮和表格分页器。这两处只做过静态审查（标签闭合、零外部引用、零残留占位符、选择器与标记一致），**没有在浏览器里跑过**。
@@ -356,5 +350,5 @@ rGFA 没有 P/W 行，pgqc 会从 rank-0 backbone 重建参考路径。要拿到
 │   └── species_genome_size.txt      ← 需自行下载解压
 └── result/
 
-/home1/gulin/code/fcs-gx/dist/       gx、run_gx.py
+/home1/gulin/code/fcs-gx/dist/       gx、run_gx
 ```

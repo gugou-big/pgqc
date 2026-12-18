@@ -20,8 +20,8 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from .. import db as db_mod
-from ..graphfmt import GBZ, GFA10, GFA11, ODGI, RGFA, UNKNOWN, Backbone, detect, \
-    reconstruct_backbone
+from ..graphfmt import GBZ, GFA10, GFA11, ODGI, RGFA, UNKNOWN, Backbone, \
+    check_conformance, detect, reconstruct_backbone
 from ..metadata import Metadata
 from ..naming import PathScheme, match_sample
 from ..paths import PathIndex, enumerate_paths, path_lengths, reference_candidates
@@ -120,7 +120,60 @@ def check_graph(md: Metadata, lang: str) -> Tuple[List[Finding], Any]:
         observed=info.format,
         message=f"{info.format}: {info.s_lines:,} segments, {info.l_lines:,} links, "
                 f"{info.p_lines:,} P lines, {info.w_lines:,} W lines"))
+    out.extend(check_gfa_conformance(path, info, lang))
     return out, info
+
+
+def check_gfa_conformance(path: str, info: Any, lang: str) -> List[Finding]:
+    """Would vg and odgi accept this file?
+
+    pgqc's own parsers only need a path's name and its segment list, so a file
+    they accept can still be rejected by the tools ``prepare`` drives -- and
+    that rejection lands hours into a run, after the expensive steps.  This
+    check moves it to ``validate``, which costs seconds.
+
+    Only text GFAs with P lines are checked: a W-line graph goes through
+    ``vg convert -W``, and a binary graph is not parsed here at all.
+    """
+    if info.format not in (GFA10, GFA11) or not info.p_lines:
+        return []
+
+    conf = check_conformance(path)
+    if not conf.checked:
+        return [Finding(
+            check_id="VALIDATE.GRAPH.CONFORMANCE", status=Status.WARN,
+            reason_code="", observed=path,
+            message="GFA conformance could not be checked: "
+                    + (conf.walk_problems[0].get("problem", "") if conf.walk_problems
+                       else "unknown error"),
+            action="Confirm vg and odgi can read this graph before a long run")]
+
+    out: List[Finding] = []
+    if conf.n_walk_problems:
+        ex = conf.walk_problems[0]
+        out.append(_f(
+            "VALIDATE.GRAPH.WALK_ORIENTATION", Status.FAIL,
+            "E_GFA_WALK_NO_ORIENTATION", lang,
+            observed=conf.n_walk_problems,
+            detail=f"{conf.n_walk_problems} P line(s) have a walk step without a "
+                   f"+/- orientation, e.g. line {ex.get('line')}, path "
+                   f"{ex.get('path')}, step {ex.get('step')!r}; vg rejects such a "
+                   f"file with \"Expected terminator in +-\""))
+    if conf.n_non_numeric_segments:
+        out.append(_f(
+            "VALIDATE.GRAPH.SEGMENT_IDS", Status.FAIL, "E_GFA_SEGMENT_NOT_NUMERIC",
+            lang, observed=conf.n_non_numeric_segments,
+            detail=f"{conf.n_non_numeric_segments} of {conf.n_segments} segment(s) "
+                   f"have a non-numeric name, e.g. "
+                   f"{conf.non_numeric_segments[:3]}; odgi parses segment names with "
+                   f"stol and exits on anything else"))
+    if not out:
+        out.append(Finding(
+            check_id="VALIDATE.GRAPH.CONFORMANCE", status=Status.PASS,
+            reason_code="", observed=conf.n_paths,
+            message=f"vg/odgi-readable: {conf.n_segments:,} numeric segment(s), "
+                    f"{conf.n_paths:,} oriented walk(s)"))
+    return out
 
 
 def check_paths(md: Metadata, info: Any, scheme: PathScheme, lang: str,

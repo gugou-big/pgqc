@@ -331,6 +331,112 @@ def write_p_lines(out: io.TextIOBase, backbone: Backbone) -> int:
     return n
 
 
+# ── tool-level GFA conformance ──────────────────────────────────────────────
+
+@dataclass
+class GfaConformance:
+    """Whether the tools pgqc drives can actually read this GFA.
+
+    pgqc's own parsers are deliberately lenient: they need a path's *name* and
+    its segment list, not a byte-exact GFA.  ``vg`` and ``odgi`` are strict, and
+    a file they reject takes ``prepare`` down hours into a run -- the example
+    dataset shipped with pgqc 0.1.0 did exactly that (``s1`` segment names and
+    ``s1,s2`` walks), which is what this check exists to catch at ``validate``
+    time instead.
+
+    Two rules, both observed from the tools rather than from the spec:
+
+    * **Walk steps carry an orientation.**  GFA 1.0 defines a P-line walk as
+      ``seg+`` / ``seg-`` steps; ``vg``'s parser stops at the missing terminator
+      ("Expected terminator in +- while parsing name of visited node").
+    * **Segment names are numeric.**  The GFA spec does not require this, but
+      ``odgi`` parses a segment name with ``std::stol`` and exits on anything
+      else ("Error parsing segment 's1': stol").  Minigraph-cactus output uses
+      numeric ids, so real graphs are unaffected.
+
+    ``W`` lines (GFA 1.1) are not checked: their walk syntax is ``>seg<`` and
+    pgqc hands W-line graphs to ``vg convert -W`` rather than reading the walk.
+    """
+
+    checked: bool = False
+    n_paths: int = 0
+    n_walk_problems: int = 0
+    walk_problems: List[Dict[str, str]] = field(default_factory=list)
+    n_segments: int = 0
+    n_non_numeric_segments: int = 0
+    non_numeric_segments: List[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.n_walk_problems == 0 and self.n_non_numeric_segments == 0
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "checked": self.checked,
+            "ok": self.ok,
+            "n_paths": self.n_paths,
+            "n_walk_problems": self.n_walk_problems,
+            "walk_problems": self.walk_problems[:20],
+            "n_segments": self.n_segments,
+            "n_non_numeric_segments": self.n_non_numeric_segments,
+            "non_numeric_segments": self.non_numeric_segments[:20],
+        }
+
+
+def check_conformance(path: str, max_examples: int = 20) -> GfaConformance:
+    """Inspect a text GFA for the two things vg/odgi reject.
+
+    Cheap by design: one streaming pass, no sequence stored.  Only GFA 1.0 P
+    lines and S-line names are examined, because those are what ``vg convert
+    -g`` and ``odgi build`` parse on the way to ``prepare``'s products.
+
+    The totals are always counted; only the *examples* are capped, so a graph
+    with a million bad segments still reports a million.
+    """
+    res = GfaConformance()
+    try:
+        with open_text(path) as fh:
+            for lineno, line in enumerate(fh, 1):
+                if not line:
+                    continue
+                rec = line[0]
+                if rec == "S":
+                    f = line.rstrip("\n").split("\t")
+                    if len(f) < 2:
+                        continue
+                    res.n_segments += 1
+                    name = f[1]
+                    if not name.isdigit():
+                        res.n_non_numeric_segments += 1
+                        if len(res.non_numeric_segments) < max_examples:
+                            res.non_numeric_segments.append(name)
+                elif rec == "P":
+                    f = line.rstrip("\n").split("\t")
+                    if len(f) < 3:
+                        continue
+                    res.n_paths += 1
+                    bad = [s for s in f[2].split(",")
+                           if s and s[-1] not in "+-"]
+                    if bad:
+                        res.n_walk_problems += 1
+                        if len(res.walk_problems) < max_examples:
+                            res.walk_problems.append({
+                                "line": str(lineno),
+                                "path": f[1],
+                                "step": bad[0],
+                                "problem": "walk step has no +/- orientation",
+                            })
+    except (OSError, EOFError, UnicodeDecodeError) as exc:
+        res.checked = False
+        res.n_walk_problems += 1
+        res.walk_problems.append({"line": "0", "path": "", "step": "",
+                                  "problem": f"could not read the file: {exc}"})
+        return res
+
+    res.checked = True
+    return res
+
+
 def convert_rgfa_to_gfa10(in_path: str, out_path: str) -> Backbone:
     """Copy an rGFA, appending the reconstructed reference paths as P lines.
 

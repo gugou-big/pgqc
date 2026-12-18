@@ -148,6 +148,16 @@ W_NO_PATHS_RGFA:
   detail: "{detail}"
   action: "请确认图中含 P 行或 W 行；只有 S/L 行的图是 rGFA，需要先重建参考主干（参见文档中关于 rGFA 的章节）。"
 
+E_GFA_WALK_NO_ORIENTATION:
+  title: 路径 walk 缺少方向标记
+  detail: "{detail}"
+  action: "请为 P 行 walk 的每一步补上方向（s1+,s2-,...）。否则 vg 会拒绝该文件，导致 'pgqc prepare' 中断。"
+
+E_GFA_SEGMENT_NOT_NUMERIC:
+  title: segment 名不是数字
+  detail: "{detail}"
+  action: "请把 segment 重命名为整数（minigraph-cactus 的输出即为数字 ID）。odgi 用 stol 解析 segment 名，遇到非数字会直接退出，导致 'pgqc prepare' 中断。"
+
 W_RESOURCE_INSUFFICIENT:
   title: 当前机器可能不足以完成本次运行
   detail: "{detail}"

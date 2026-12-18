@@ -149,6 +149,16 @@ W_NO_PATHS_RGFA:
   detail: "{detail}"
   action: "Check that the graph carries P or W lines; a graph with only S/L lines is an rGFA and needs its reference backbone rebuilt (see the rGFA section)."
 
+E_GFA_WALK_NO_ORIENTATION:
+  title: Path walk has no orientation
+  detail: "{detail}"
+  action: "Rewrite each P-line walk with an orientation on every step (s1+,s2-,...). vg refuses the file otherwise, which stops 'pgqc prepare'."
+
+E_GFA_SEGMENT_NOT_NUMERIC:
+  title: Segment names are not numeric
+  detail: "{detail}"
+  action: "Rename segments to integers (as minigraph-cactus writes them). odgi parses segment names with stol and exits on anything else, which stops 'pgqc prepare'."
+
 W_RESOURCE_INSUFFICIENT:
   title: Machine may be too small for this run
   detail: "{detail}"

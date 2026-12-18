@@ -16,7 +16,25 @@ from pgqc.status import EXIT_ERROR, EXIT_FAIL, EXIT_OK, EXIT_SKIP
 
 # ── fixtures ────────────────────────────────────────────────────────────────
 
+#: A GFA 1.0 that vg and odgi both accept: numeric segment ids (odgi parses
+#: them with stol) and a +/- orientation on every walk step (vg requires it).
 GFA = """\
+H\tVN:Z:1.0
+S\t1\tACGTACGTACGTACGTACGT
+S\t2\tTTTTGGGGCCCCAAAATTTT
+S\t3\tGATTACAGATTACAGATTAC
+L\t1\t+\t2\t+\t0M
+L\t2\t+\t3\t+\t0M
+P\tCHM13#0#chr1\t1+,2+,3+\t*
+P\tHG1#1#chr1\t1+,2+\t*
+P\tHG2#1#chr1\t2+,3+\t*
+"""
+
+#: The shape that took `prepare` down on the server: non-numeric segment names
+#: (odgi: "Error parsing segment 's1': stol") and walk steps with no orientation
+#: (vg: "Expected terminator in +- while parsing name of visited node").
+#: pgqc's own parsers accept it, which is why validate used to pass it.
+GFA_NONCONFORMING = """\
 H\tVN:Z:1.0
 S\ts1\tACGTACGTACGTACGTACGT
 S\ts2\tTTTTGGGGCCCCAAAATTTT
@@ -149,6 +167,38 @@ def test_summary_json_is_written_and_complete(tmp_path):
     assert data["metrics"]["branches"]["has_graph_paths"] is True
     assert data["metrics"]["required_databases"]
     assert data["databases"]                    # version record for the report
+
+
+# ── GFA the tools can actually read ─────────────────────────────────────────
+
+def test_a_conforming_graph_passes_the_conformance_check(tmp_path):
+    _, out = _validate(tmp_path)
+    data = _summary(out)
+    assert not {"E_GFA_WALK_NO_ORIENTATION", "E_GFA_SEGMENT_NOT_NUMERIC"} & _codes(data)
+    passed = [f for f in data["findings"]
+              if f["check_id"] == "VALIDATE.GRAPH.CONFORMANCE"]
+    assert passed and passed[0]["status"] == "PASS", data["findings"]
+
+
+def test_a_graph_vg_and_odgi_reject_fails_at_validate(tmp_path):
+    """The 261218 regression: prepare died hours in, validate had said nothing.
+
+    pgqc's own parsers accept this file, so before the conformance check the
+    only signal was a ToolError from `vg convert -g` / `odgi build`.
+    """
+    code, out = _validate(tmp_path, graph=GFA_NONCONFORMING)
+    data = _summary(out)
+    codes = _codes(data)
+    assert "E_GFA_WALK_NO_ORIENTATION" in codes
+    assert "E_GFA_SEGMENT_NOT_NUMERIC" in codes
+    assert code == EXIT_FAIL
+    # the detail must name the offending line and step, or it is not actionable
+    walk = next(f for f in data["findings"]
+                if f["reason_code"] == "E_GFA_WALK_NO_ORIENTATION")
+    assert "CHM13#0#chr1" in walk["detail"] and "s1" in walk["detail"]
+    seg = next(f for f in data["findings"]
+               if f["reason_code"] == "E_GFA_SEGMENT_NOT_NUMERIC")
+    assert seg["observed"] == 3 and "s1" in seg["detail"]
 
 
 def test_run_record_names_the_pgqc_invocation(tmp_path):
