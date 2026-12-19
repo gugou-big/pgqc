@@ -1,0 +1,103 @@
+site_name: pgqc
+site_description: Quality control for pangenome graphs and their companion haplotype assemblies
+site_url: https://gugou-big.github.io/pgqc/
+repo_url: https://github.com/gugou-big/pgqc
+repo_name: gugou-big/pgqc
+edit_uri: edit/main/docs/
+
+# The site is built for readers on a cluster without outbound access: every
+# asset is served from the build itself.  mkdocs-material bundles its fonts and
+# scripts locally, and nothing here points at a CDN.
+theme:
+  name: material
+  language: en
+  # No web font.  The default would emit a <link> to fonts.googleapis.com,
+  # which (a) makes the built page reach out at view time and (b) makes the
+  # *build* download the font — on a cluster with no outbound access that fails
+  # before a single page is written.  System fonts keep the site self-contained
+  # in both senses.
+  font: false
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+plugins:
+  - search:
+      # Chinese text is not tokenised by the default separator, so the search
+      # index would be one huge token per page without this.
+      lang:
+        - en
+        - zh
+  # No privacy plugin: it would download the web font at build time, which is
+  # exactly what a machine without outbound access cannot do.  `font: false`
+  # above removes the external reference at the source instead.
+  - i18n:
+      docs_structure: suffix
+      fallback_to_default: true
+      reconfigure_material: true
+      reconfigure_search: true
+      languages:
+        - locale: en
+          default: true
+          name: English
+          build: true
+          site_description: Quality control for pangenome graphs and their companion haplotype assemblies
+        - locale: zh
+          name: 中文
+          build: true
+          site_description: 泛基因组图形及其配套单倍体组装的质量控制
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Home: index.md
+  - Install: install.md
+  - Quick start: quickstart.md
+  - Metadata: metadata.md
+  - Configuration: configuration.md
+  - Commands: commands.md
+  - Output and status: output.md
+  - Deployment: deployment.md
+  - Licences: LICENSES.md
+  - Performance: PERFORMANCE.md
+
+# The site is the English user documentation.  Everything below is excluded:
+#
+#   design/     Chinese working design documents (audit, packaging design, GWH
+#               spec) — not user documentation, deliberately not in the nav.
+#   DEPLOY.md   the Chinese server runbook; deployment.md is the site page and
+#               links to it on GitHub.  It links to ../data/example/README.md,
+#               which lives outside docs/ and is not part of the site.
+exclude_docs: |
+  design/
+  DEPLOY.md

@@ -60,11 +60,14 @@ end to end and writes a report.
 **Documentation**
 
 - `docs/DEPLOY.md` — server deployment and testing, including the tool and
-  database wiring.
+  database wiring (Chinese).
 - `data/example/` — an example dataset generator and a step-by-step walk-through
   of every command's inputs, parameters and outputs.
 - `docs/LICENSES.md` — dependency licence audit.
 - `docs/PERFORMANCE.md` — measured baselines and what still needs a server.
+- A bilingual (English / 中文) mkdocs site: `mkdocs.yml` plus ten pages per
+  language. It is built to be self-contained — no web font, no CDN, nothing
+  fetched at view time — so it can be built and read without outbound access.
 - `docs/design/` — the audit of the research code and the packaging design.
 
 ### Fixed

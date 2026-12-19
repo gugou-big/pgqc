@@ -55,7 +55,9 @@ thread budget, distributed internally so jobs never oversubscribe), `--config`,
 ## Status
 
 **Stages 1–5 are implemented: the skeleton, `validate`, `prepare`, `stats`, the
-five QC modules `qc1`–`qc5`, and `report`.** What exists today:
+five QC modules `qc1`–`qc5`, and `report`.** Stage 6 added the example dataset,
+stage 7 the bilingual documentation site, and stage 8 the licence audit and
+performance baselines. What exists today:
 
 | Component | State |
 | :--- | :--- |
@@ -85,7 +87,7 @@ five QC modules `qc1`–`qc5`, and `report`.** What exists today:
 | `pgqc report` | reads every `<outdir>/<module>/summary.json` and run record, then writes the aggregate `summary.json`, a self-contained bilingual `report.html` (inline CSS/JS, no CDN, paginated tables, FAIL in bold red, in-page zh/en toggle) and one `report.html` per module. A module that never ran is listed as not run rather than dropped; an unreadable result file is a FAIL, not an absence. Works from an output directory alone — no metadata needed |
 | `pgqc cli` | every command parses, resolves its inputs and reports a plan (`--dry-run`); `--resume` reuses a module only when its status, parameter hash and result file all still agree, and is wired to every command path |
 
-599 unit tests pass.
+618 unit tests pass.
 
 **What has and has not been run.** `validate` and `stats` are pure Python over
 GFA text and were exercised end to end, including on malformed graphs. `prepare`
@@ -113,8 +115,31 @@ reference, no unfilled placeholder) and its JavaScript was reviewed statically;
 **the toggle and the pager have not been exercised in a browser on this
 machine**, so they are the first thing to click after installing.
 
-Stages 6–7 remain: the example dataset and smoke test, and the bilingual
-documentation.
+Stages 6–8 are done: the example dataset and its walk-through, the bilingual
+documentation site, the licence audit and the performance baselines. A smoke
+test wired into CI still depends on knowing how the planted defects are actually
+reported, which needs a run with the real tools.
+
+## Documentation
+
+The user documentation is a bilingual (English / 中文) mkdocs site:
+
+```bash
+python -m pip install -e ".[docs]"     # mkdocs, mkdocs-material, mkdocs-static-i18n
+python -m mkdocs serve                 # or: python -m mkdocs build
+```
+
+The site is built to be self-contained — no web font, no CDN, nothing fetched at
+view time — so it can be built and read on a machine with no outbound access.
+The Chinese design documents in [`docs/design/`](docs/design/) are working
+documents and are not part of the site.
+
+- [`docs/DEPLOY.md`](docs/DEPLOY.md) — server deployment and testing runbook (Chinese).
+- [`docs/LICENSES.md`](docs/LICENSES.md) — dependency licence audit.
+- [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) — measured baselines, and what
+  still needs a server.
+- [`data/example/README.md`](data/example/README.md) — the example dataset, with
+  every command's inputs, parameters and outputs.
 
 The audit of the existing research code and the packaging design are in
 [`docs/design/`](docs/design/):
@@ -130,8 +155,7 @@ The audit of the existing research code and the packaging design are in
   the 38-column export, and the submission reason codes.
 
 These design documents are written in Chinese; they are working design documents and
-have not been translated yet. The user-facing documentation will be bilingual (zh/en) as
-specified in the design.
+are not part of the documentation site.
 
 ## Install (development)
 
@@ -184,10 +208,16 @@ takes about 2 h, a full screening run about 3 h 20 min, and the process needs th
 database resident in memory. `pgqc validate` estimates memory, disk and wall time before
 any heavy step runs, and warns when the machine is too small.
 
+After a run, `child_peak_rss_mb` in `<outdir>/logs/<module>.run.json` records the
+high-water mark of the largest tool process — the number that matters for sizing a
+machine, since pgqc itself is small. See [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
+
 ## Citation
 
 To be added once the accompanying manuscript is published.
 
 ## License
 
-To be decided — see decision D2 in the design document.
+**Not yet chosen.** [`docs/LICENSES.md`](docs/LICENSES.md) audits every dependency
+from its own licence file and recommends BSD-3-Clause; the decision is the project
+owner's (design decision D2).

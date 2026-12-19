@@ -32,6 +32,14 @@ vcf = ["pysam>=0.22"]
 # optional one.  This is what the deployment guide asks to install.
 all = ["pysam>=0.22"]
 dev = ["pytest>=7.4"]
+# The documentation site (mkdocs.yml, docs/).  Deliberately not part of `all`:
+# a user who installs pgqc to run QC does not need a static site generator, and
+# a server without outbound access cannot install one anyway.
+docs = [
+    "mkdocs>=1.6",
+    "mkdocs-material>=9.5",
+    "mkdocs-static-i18n>=1.2",
+]
 
 [project.scripts]
 pgqc = "pgqc.cli:main"
