@@ -11,7 +11,8 @@ import sys
 
 import pytest
 
-from pgqc.runner import CmdResult, ToolError, require_all, run, which
+from pgqc.runner import (CmdResult, ToolError, peak_rss_of,
+                         peak_rss_of_children, require_all, run, which)
 
 
 def test_successful_command_captures_output():
@@ -116,3 +117,37 @@ def test_require_all_accepts_present_tools():
 
 def test_which_returns_none_for_absent_tools():
     assert which("definitely-not-a-real-tool-xyz") is None
+
+
+# ── peak memory of the tools ────────────────────────────────────────────────
+
+def test_child_peak_rss_is_measured_after_a_child_runs():
+    """The tools decide whether a run fits on a machine, not pgqc itself.
+
+    ``peak_rss_mb`` in the run record is pgqc's own RSS, which is small; without
+    this figure there is no baseline for the QC2 memory question at all.
+    """
+    before = peak_rss_of_children()
+    run([sys.executable, "-c", "x = bytearray(64 * 1024 * 1024)"], label="alloc")
+    after = peak_rss_of_children()
+    if before is None:
+        # Windows has no ``resource``; the value must be absent, never a fake 0.
+        assert after is None
+        return
+    assert after is not None and after > 0
+    assert after >= before
+
+
+def test_peak_rss_of_a_pid_is_none_on_a_missing_process():
+    # a pid that cannot exist: the function must say "unknown", not raise
+    assert peak_rss_of(2 ** 31 - 1) is None
+
+
+def test_run_record_carries_the_child_peak(tmp_path):
+    from pgqc.logging import RunLogger
+    lg = RunLogger(str(tmp_path), "qc2", argv=["pgqc", "qc2"])
+    rec = lg.close(0)
+    d = rec.to_dict()
+    assert "child_peak_rss_mb" in d
+    # None where the OS does not expose it; a number otherwise
+    assert d["child_peak_rss_mb"] is None or d["child_peak_rss_mb"] > 0

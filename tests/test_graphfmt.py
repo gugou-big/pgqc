@@ -78,6 +78,90 @@ def test_sl_only_without_rgfa_tags_is_unknown(tmp_path):
     assert "not rGFA" in info.error
 
 
+# ── detection reads the whole file ──────────────────────────────────────────
+
+def _late_path_gfa(path, n_segments, kind="P"):
+    """S and L lines first, path lines last — the minigraph-cactus shape."""
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("H\tVN:Z:1.0\n")
+        for i in range(1, n_segments + 1):
+            fh.write(f"S\t{i}\tACGTACGTAC\n")
+        for i in range(1, n_segments):
+            fh.write(f"L\t{i}\t+\t{i + 1}\t+\t0M\n")
+        walk = ",".join(f"{s}+" for s in range(1, 21))
+        for k in range(3):
+            if kind == "P":
+                fh.write(f"P\tS{k}#1#chr1\t{walk}\t*\n")
+            else:
+                fh.write(f"W\tS{k}\t1\tchr1\t0\t100\t{'1' * 20}\n")
+    return str(path)
+
+
+def test_paths_past_the_old_line_bound_are_still_found(tmp_path):
+    """Regression: detect() used to stop at 200,000 lines.
+
+    A minigraph-cactus GFA writes S and L lines first and P/W lines last, so a
+    graph with more than 200,000 lines had every path line past the bound and
+    came back ``unknown`` ("S/L lines without P or W lines").  That would have
+    failed exactly the real graphs pgqc exists for -- HPRC chr10 is far larger
+    than the bound -- while every small test graph passed.
+    """
+    p = _late_path_gfa(tmp_path / "big.gfa", 150_000)      # >200k lines total
+    info = detect(p)
+    assert info.format == GFA10
+    assert info.p_lines == 3
+    assert info.s_lines == 150_000                         # not truncated at 199,999
+
+
+def test_w_lines_past_the_old_line_bound_are_still_found(tmp_path):
+    p = _late_path_gfa(tmp_path / "bigw.gfa", 150_000, kind="W")
+    info = detect(p)
+    assert info.format == GFA11
+    assert info.w_lines == 3
+
+
+def test_detect_counts_every_line_of_a_large_graph(tmp_path):
+    p = _late_path_gfa(tmp_path / "count.gfa", 120_000)
+    info = detect(p)
+    assert info.s_lines == 120_000
+    assert info.l_lines == 119_999
+    assert info.p_lines == 3
+
+
+def test_max_lines_is_still_an_explicit_option(tmp_path):
+    p = _late_path_gfa(tmp_path / "bounded.gfa", 1_000)
+    info = detect(p, max_lines=10)
+    assert info.p_lines == 0                                # the bound is honoured
+    assert info.format == UNKNOWN
+
+
+# ── the cache must not serve a stale answer ─────────────────────────────────
+
+def test_detect_cache_is_invalidated_by_a_rewritten_file(tmp_path):
+    p = tmp_path / "c.gfa"
+    p.write_text("H\tVN:Z:1.0\nS\t1\tACGT\nP\ts1\t1+\t*\n", encoding="utf-8")
+    assert detect(str(p)).format == GFA10
+
+    # same path, different content and size
+    p.write_text("H\tVN:Z:1.0\nS\t1\tACGT\nS\t2\tTTTT\nL\t1\t+\t2\t+\t0M\n",
+                 encoding="utf-8")
+    info = detect(str(p))
+    assert info.format == UNKNOWN
+    assert info.p_lines == 0
+
+
+def test_detect_cache_returns_a_copy(tmp_path):
+    """A caller mutating the result must not poison the cache."""
+    p = tmp_path / "m.gfa"
+    p.write_text("H\tVN:Z:1.0\nS\t1\tACGT\nP\ts1\t1+\t*\n", encoding="utf-8")
+    first = detect(str(p))
+    first.s_lines = 999_999
+    first.format = "tampered"
+    second = detect(str(p))
+    assert second.s_lines == 1
+    assert second.format == GFA10
+
+
 def test_binary_formats_decide_on_extension(tmp_path):
     p = tmp_path / "graph.gbz"
     p.write_bytes(b"\x00\x01\x02")

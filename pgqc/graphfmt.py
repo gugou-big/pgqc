@@ -20,7 +20,7 @@ from __future__ import annotations
 import gzip
 import io
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 GFA10 = "gfa1.0"
@@ -35,6 +35,13 @@ _BINARY = {".gbz": GBZ, ".og": ODGI}
 _TEXT = {".gfa", ".rgfa"}
 
 _RGFA_TAGS = ("SN", "SO", "SR")
+
+#: ``detect`` results, keyed by ``(abspath, size, mtime_ns, max_lines)``.  A
+#: full scan of a multi-gigabyte GFA is not free and ``prepare`` alone calls
+#: ``detect`` four times on the same file; the key includes size and mtime so a
+#: rewritten file is never served stale.
+_DETECT_CACHE: Dict[Tuple, "FormatInfo"] = {}
+_DETECT_CACHE_MAX = 32
 
 
 def open_text(path: str) -> io.TextIOBase:
@@ -95,13 +102,35 @@ def _tags_of(fields: List[str]) -> Dict[str, str]:
     return out
 
 
-def detect(path: str, max_lines: int = 200_000) -> FormatInfo:
+def detect(path: str, max_lines: Optional[int] = None) -> FormatInfo:
     """Identify the graph format by inspecting the file.
 
-    ``max_lines`` bounds the work: the line-type census needs every S line to
-    conclude "no paths anywhere", so a P/W-less file is read to the end while a
-    file that already showed a P or W line stops early.
+    The whole file is read by default.  An earlier version stopped after
+    ``max_lines=200_000``, which silently misclassified every larger graph: a
+    minigraph-cactus GFA writes its S and L lines first and its P/W lines last,
+    so a file with more than 200,000 lines had its path lines past the bound and
+    came back ``unknown`` with "S/L lines without P or W lines".  HPRC chr10 is
+    far larger than that, so the bound would have failed exactly the graphs pgqc
+    exists for -- and only those, since small test graphs never reach it.
+
+    ``max_lines`` is kept as an explicit escape hatch for a caller that truly
+    wants a bounded look; ``None`` (the default) reads to the end.
+
+    Results are cached per ``(path, size, mtime)`` because ``prepare`` alone
+    calls this four times on the same file, and each call is a full scan.
     """
+    key = None
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_size, st.st_mtime_ns, max_lines)
+    except OSError:
+        pass
+    if key is not None:
+        cached = _DETECT_CACHE.get(key)
+        if cached is not None:
+            # A copy, so a caller mutating the result cannot poison the cache.
+            return replace(cached)
+
     info = FormatInfo(path=path)
     try:
         info.size_bytes = os.path.getsize(path)
@@ -121,7 +150,7 @@ def detect(path: str, max_lines: int = 200_000) -> FormatInfo:
     try:
         with open_text(path) as fh:
             for i, line in enumerate(fh):
-                if i >= max_lines:
+                if max_lines is not None and i >= max_lines:
                     break
                 if not line:
                     continue
@@ -142,8 +171,6 @@ def detect(path: str, max_lines: int = 200_000) -> FormatInfo:
                     for f in line.rstrip("\n").split("\t")[1:]:
                         if f.startswith("VN:Z:"):
                             info.header_version = f[5:]
-                if info.p_lines and info.w_lines:
-                    break
     except (OSError, EOFError, UnicodeDecodeError) as exc:
         info.error = str(exc)
         return info
@@ -159,6 +186,10 @@ def detect(path: str, max_lines: int = 200_000) -> FormatInfo:
         info.format = UNKNOWN
         info.error = ("S/L lines without P or W lines, and not rGFA "
                       f"(missing tags: {[t for t in _RGFA_TAGS if not info.rgfa_tags.get(t)]})")
+    if key is not None:
+        if len(_DETECT_CACHE) >= _DETECT_CACHE_MAX:
+            _DETECT_CACHE.clear()
+        _DETECT_CACHE[key] = replace(info)
     return info
 
 

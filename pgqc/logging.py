@@ -74,6 +74,10 @@ class RunRecord:
     finished: str = ""
     elapsed_s: float = 0.0
     peak_rss_mb: Optional[float] = None
+    #: High-water mark of the largest child process (vg, gx, kmc, ...) this
+    #: command reaped.  ``peak_rss_mb`` measures pgqc itself, which is small;
+    #: the memory that decides whether a run fits on a machine is the tools'.
+    child_peak_rss_mb: Optional[float] = None
     exit_code: Optional[int] = None
     pgqc_version: str = ""
     python: str = ""
@@ -144,6 +148,8 @@ class RunLogger:
         self.record.finished = _now()
         self.record.elapsed_s = round(time.time() - self._t0, 3)
         self.record.peak_rss_mb = peak_rss_mb()
+        from . import runner as runner_mod
+        self.record.child_peak_rss_mb = runner_mod.peak_rss_of_children()
         self.record.exit_code = exit_code
         with open(self.record_path, "w", encoding="utf-8") as fh:
             json.dump(self.record.to_dict(), fh, ensure_ascii=False, indent=2)

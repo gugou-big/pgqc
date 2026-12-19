@@ -17,6 +17,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence
@@ -175,3 +176,28 @@ def peak_rss_of(pid: int) -> Optional[float]:
     except OSError:
         return None
     return None
+
+
+def peak_rss_of_children() -> Optional[float]:
+    """Peak RSS in MiB of the largest child process this one has reaped.
+
+    ``getrusage(RUSAGE_CHILDREN).ru_maxrss`` is the high-water mark over *all*
+    waited-for children, so it answers "how much memory did the most demanding
+    tool need" without having to sample ``/proc`` while a command runs.  It is
+    cumulative for the life of the process, not per command, so it is a
+    session-level figure rather than a per-step one.
+
+    Linux reports KiB, macOS bytes.  ``None`` where ``resource`` is unavailable
+    (Windows), rather than a fabricated zero.
+    """
+    try:
+        import resource
+    except ImportError:
+        return None
+    try:
+        ru = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    except (OSError, ValueError):
+        return None
+    if sys.platform == "darwin":
+        return ru / (1024.0 * 1024.0)
+    return ru / 1024.0
