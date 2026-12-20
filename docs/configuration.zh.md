@@ -130,7 +130,7 @@ export PGQC_DATABASES_TAXDUMP=/data/ncbi_taxonomy
 | `require_phased` | `true` | 要求基因型已定相 |
 | `gx_division` | `""` | 显式指定 FCS-GX division，如 `anml:primates`。留空 → 由 `species.taxid` 推导 |
 | `gx_blast_names_map` | `""` | FCS-GX 的 `blast_names_mapping.tsv`，供上述推导使用 |
-| `adapter_match_mode` | `exact` | `exact` 或 `tiered` |
+| `adapter_match_mode` | `tiered` | `exact` 或 `tiered`；exact 只能找到未发生任何替换的接头拷贝 |
 | `adapter_tiers` | `50:0.98,100:0.94,200:0.90` | tiered 模式按命中长度分的 identity 阈值 |
 | `vector_min_hits` / `vector_min_run` | `5` / `0` | 接头扫描过滤 |
 | `thresholds` | `""` | 校准过的阈值文件 |

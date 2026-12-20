@@ -707,9 +707,9 @@ def _run_adapter(md: Metadata, cfg: Dict[str, Any], outdir_root: str,
                  lang: str, threads: int) -> None:
     """Scan the graph against UniVec for vector / adapter sequence.
 
-    Optional: only when a UniVec database is configured.  The exact mode is
-    the default -- a tiered (approximate) hit is a different claim, and its
-    thresholds were set in the calibration run.
+    Optional: only when a UniVec database is configured.  ``tiered`` is the
+    default because an exact scan only finds an adapter copied without a single
+    substitution; ``exact`` remains available for the stricter claim.
     """
     q2 = cfg.get("qc2", {})
     check = "QC2.ADAPTER"

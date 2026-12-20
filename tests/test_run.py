@@ -189,8 +189,14 @@ def test_deleting_the_result_invalidates_the_checkpoint(tmp_path, md_file, capsy
 
 # ── run ─────────────────────────────────────────────────────────────────────
 
-def test_run_stops_at_a_failure_but_still_writes_the_report(
+def test_run_continues_past_a_failure_and_still_writes_the_report(
         tmp_path, md_file, capsys, monkeypatch):
+    """The default: a FAIL does not hide the remaining QC points.
+
+    Each module is an independent verdict, so a seconds-long stats FAIL says
+    nothing about whether QC2/QC3 would pass.  Stopping there cost a rerun
+    that can be hours long.
+    """
     out = str(tmp_path / "out")
     table = {m: _fake(m) for m in cli.PIPELINE if m != "report"}
     table["qc1"] = _fake("qc1", status=Status.FAIL)
@@ -198,6 +204,32 @@ def test_run_stops_at_a_failure_but_still_writes_the_report(
     _install(monkeypatch, table)
 
     code = cli.main(["run", "--metadata", md_file, "--outdir", out])
+    payload = _payload(capsys)
+    assert code == EXIT_FAIL
+    # every module ran, including the ones after the failure
+    for m in ("qc2", "qc3"):
+        assert os.path.exists(os.path.join(out, m, "summary.json"))
+    assert os.path.exists(os.path.join(out, "report.html"))
+    assert os.path.exists(os.path.join(out, "summary.json"))
+    by = {m["module"]: m for m in payload["modules"]}
+    assert by["qc2"]["ran"] is True
+    assert by["qc1"]["status"] == "FAIL"
+    # a FAIL is still a FAIL: the exit code and the status do not soften
+    assert payload["status"] == "FAIL"
+    # nothing is listed as not run, because everything ran
+    assert payload["not_run"] == []
+
+
+def test_stop_on_fail_restores_the_old_behaviour(
+        tmp_path, md_file, capsys, monkeypatch):
+    out = str(tmp_path / "out")
+    table = {m: _fake(m) for m in cli.PIPELINE if m != "report"}
+    table["qc1"] = _fake("qc1", status=Status.FAIL)
+    table["report"] = modules.registry["report"]
+    _install(monkeypatch, table)
+
+    code = cli.main(["run", "--metadata", md_file, "--outdir", out,
+                     "--stop-on-fail"])
     payload = _payload(capsys)
     assert code == EXIT_FAIL
     # prepare, stats, qc4, qc5 ran; qc1 failed; qc2 and qc3 were not attempted

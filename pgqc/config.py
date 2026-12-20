@@ -145,7 +145,12 @@ DEFAULTS: Dict[str, Any] = {
         # validated pipeline ran it.
         "skip_snps": True,
         "require_phased": True,
-        "adapter_match_mode": "exact",
+        # Adapter matching.  tiered is the default: an exact scan only finds an
+        # adapter copied without a single substitution, and on the divergence
+        # ladder in the adapter benchmark (one substitution every N bp) exact
+        # detection falls from 100% at N=0 to 0.1% at N=20.  The exact mode
+        # remains available for callers that want the stricter claim.
+        "adapter_match_mode": "tiered",
         "adapter_tiers": "50:0.98,100:0.94,200:0.90",
         "vector_min_hits": 5,
         "vector_min_run": 0,

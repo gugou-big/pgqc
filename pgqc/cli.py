@@ -167,6 +167,12 @@ def build_parser() -> argparse.ArgumentParser:
                         "point are listed as not run")
     s.add_argument("--skip", action="append", default=[], metavar="MODULE",
                    help="module to skip (repeatable)")
+    s.add_argument("--stop-on-fail", action="store_true",
+                   help="stop at the first QC module that FAILs instead of "
+                        "running the rest.  Off by default: each QC point is "
+                        "an independent verdict, so one FAIL does not make the "
+                        "others meaningless, and hiding them costs a rerun "
+                        "that can be hours long")
 
     # ── db ───────────────────────────────────────────────────────────────
     s = sub.add_parser("db", help="database management")
@@ -505,11 +511,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                             module)
                 continue
             if stopped_at:
-                # An earlier module failed.  Running the next QC module would
-                # spend hours on results that cannot change the verdict, but the
-                # report must still be written: without it the user gets no
-                # summary of what did run.  So the pipeline stops at the
-                # failure and jumps to the report.
+                # --stop-on-fail was given and an earlier module failed.
+                # Running the next QC module would spend hours on results that
+                # cannot change the verdict, but the report must still be
+                # written: without it the user gets no summary of what did
+                # run.  So the pipeline stops at the failure and jumps to the
+                # report.
                 if module == "report":
                     logger.info("%s: writing the report for the partial run",
                                 module)
@@ -518,9 +525,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             logger.info("%s: starting", module)
             res = _run_and_record(module, args, cfg, logger, ckpt, params)
             if res.status is Status.FAIL and module != "report":
-                stopped_at = module
-                logger.warning("%s: FAIL; remaining QC modules are not run "
-                               "(the report is still written)", module)
+                # By default a FAIL does NOT stop the pipeline.  Each QC point
+                # is an independent verdict: a seconds-long stats FAIL says
+                # nothing about whether QC3's length gate or QC4's genome size
+                # would pass, and hiding them costs the user a rerun that can
+                # be hours long.  A module that genuinely cannot run reports
+                # SKIPPED with the reason, which is not a FAIL and never stops
+                # anything.
+                if args.stop_on_fail:
+                    stopped_at = module
+                    logger.warning("%s: FAIL; --stop-on-fail given, remaining "
+                                   "QC modules are not run (the report is "
+                                   "still written)", module)
+                else:
+                    logger.warning("%s: FAIL; continuing with the remaining "
+                                   "modules (use --stop-on-fail to stop here)",
+                                   module)
         # The printed payload is built from what is on disk, not from the
         # results of this invocation: a module skipped by --resume did not run
         # now but its result is still part of the run, and a module that was

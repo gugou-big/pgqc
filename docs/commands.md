@@ -157,11 +157,22 @@ prepare → stats → qc4 → qc5 → qc1 → qc2 → qc3 → report
 | :--- | :--- |
 | `--until MODULE` | stop after this module (default `report`) |
 | `--skip MODULE` | skip a module (repeatable) |
+| `--stop-on-fail` | stop at the first QC module that `FAIL`s |
+
+**A `FAIL` does not stop the pipeline by default.** Each QC point is an
+independent verdict: a `stats` FAIL that takes seconds says nothing about
+whether QC3's length gate or QC4's genome size would pass, so stopping there
+would hide results the user then has to rerun for — possibly hours. Every
+module runs, and the report shows each verdict as it is. Use `--skip` or
+`--until` to leave a module out deliberately, and `--stop-on-fail` for the
+old behaviour.
+
+A module that genuinely cannot run reports `SKIPPED` with the reason, which is
+not a `FAIL` and never stops anything.
 
 The report is always written, even with `--until`: modules past that point are
 listed as not run, which is what makes the run visibly incomplete rather than
-silently partial. A `FAIL` in a QC module stops the modules after it, for the
-same reason.
+silently partial.
 
 `validate` is not executed by `run`.
 

@@ -149,7 +149,7 @@ needed to keep a 5% contaminant separable from a clean sample.
 | `require_phased` | `true` | require phased genotypes |
 | `gx_division` | `""` | explicit FCS-GX division, e.g. `anml:primates`. Empty → derived from `species.taxid` |
 | `gx_blast_names_map` | `""` | FCS-GX's `blast_names_mapping.tsv`, used by that derivation |
-| `adapter_match_mode` | `exact` | `exact` or `tiered` |
+| `adapter_match_mode` | `tiered` | `exact` or `tiered`; an exact scan only finds an adapter copied without a single substitution |
 | `adapter_tiers` | `50:0.98,100:0.94,200:0.90` | tiered identity thresholds by hit length |
 | `vector_min_hits` / `vector_min_run` | `5` / `0` | adapter scan filters |
 | `thresholds` | `""` | a calibrated threshold file |

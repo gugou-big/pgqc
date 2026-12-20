@@ -19,6 +19,8 @@ python3 data/example/make_example.py \
     --reference /disk/gulin/guoxin/data/chm13_v2.0.fa \
     --region    chr1:1000000-1100000 \
     --data-dir  /disk/gulin/guoxin/data \
+    --code-dir  /disk/gulin/guoxin/code \
+    --gx-dist   /home1/gulin/code/fcs-gx/dist \
     --variant   clean
 ```
 
@@ -29,8 +31,21 @@ python3 data/example/make_example.py \
 | `--region` | `contig:start-end`, 1-based, **end exclusive** — identical to `samtools faidx` |
 | `--contig` / `--length` | alternative to `--region`: the first N bp of a contig |
 | `--data-dir` | server data directory; written into `config.yaml` as absolute paths |
+| `--code-dir` | directory holding the versioned `vg` binary → `config.yaml` `tools.vg` |
+| `--gx-dist` | FCS-GX `dist` directory holding `gx` and `run_gx` → `config.yaml` `tools.gx` / `tools.run_gx` |
+| `--foreign` | contaminant panel FASTA, used to plant the QC1/QC2 defect (defective variant only) |
+| `--foreign-species` | which record to draw the insert from (default `Escherichia_coli`) |
+| `--foreign-length` | bp of foreign sequence to plant (default 20000) |
 | `--variant` | `clean` or `defective` |
 | `--seed` | seed for the planted variants (default `20261218`) |
+
+**`--code-dir` and `--gx-dist` matter.** Neither `vg` nor `gx` is on `PATH` on
+the reference server — `vg` is a versioned binary under `code/` and the FCS-GX
+binaries live in `dist/`. Without them `prepare` reports `vg not found on PATH`
+and skips the GBZ graph, the deconstruct VCF and the haplotype extraction, so
+QC1's variant score, QC2's probe mode and all of QC3 never run. `validate`
+records the resolved tool versions in `logs/<module>.run.json`; check that
+`vg` and `gx` are not `null` there before trusting a run.
 
 Standard library only, and deterministic: the same reference, region and seed
 give byte-identical files.
@@ -232,7 +247,10 @@ pgqc run --metadata $META --config $CFG --outdir $OUT
 ```
 
 `--until MODULE` stops early; the report is still written and the modules past
-that point are listed as not run. `--resume` is on by default: a module already
+that point are listed as not run. `--skip MODULE` leaves a module out.
+**A `FAIL` does not stop the run**: every QC point is an independent verdict,
+so the pipeline continues and reports each one as it is. `--stop-on-fail`
+restores the old behaviour. `--resume` is on by default: a module already
 finished with unchanged parameters is skipped, and changing a parameter
 invalidates it.
 
@@ -242,12 +260,16 @@ invalidates it.
 python3 data/example/make_example.py \
     --outdir    /disk/gulin/guoxin/result/example_defective \
     --reference /disk/gulin/guoxin/data/chm13_v2.0.fa \
+    --foreign   /disk/gulin/guoxin/data/contam_multi_species_chroms.fa \
     --region    chr1:1000000-1100000 \
+    --data-dir  /disk/gulin/guoxin/data \
+    --code-dir  /disk/gulin/guoxin/code \
+    --gx-dist   /home1/gulin/code/fcs-gx/dist \
     --variant   defective
 ```
 
-Six defects, each planted in exactly one place so a reported problem is
-attributable. `PLANTED.tsv` records them:
+Eight defects, one per QC point, each planted in exactly one place so a
+reported problem is attributable. `PLANTED.tsv` records them:
 
 | planted | where | meant to exercise |
 | :--- | :--- | :--- |
@@ -257,6 +279,24 @@ attributable. `PLANTED.tsv` records them:
 | `HG3#1#chr1` is 150 bp | `graph.gfa` | `qc5` short sequence |
 | HG3 haploid size is 150 bp | `metadata.yaml` | `qc4` genome size |
 | `HG1_h1.fa` holds both HG1 alleles | `HG1_h1.fa` | `qc3` length ratio |
+| 20 kb of *E. coli* as segment `10` on `HG2#2` | `graph.gfa` | `qc1` containment, `qc2` foreign sequence |
+
+The foreign insert is a real *E. coli* window, not synthetic sequence, and the
+generator picks the candidate window with the highest k-mer complexity
+(distinct 31-mers per position), refusing anything under 0.85. That matters: a
+tandem repeat or a low-complexity tract would be invisible to both the
+containment sketch and FCS-GX, so planting one would make QC1 and QC2 look
+broken for a reason that has nothing to do with the QC. The chosen window and
+its complexity are written into `PLANTED.tsv`.
+
+It is spliced into the graph as segment `10`, linked `4 → 10 → 5` and walked by
+`HG2#2`, so it is part of the submitted assembly rather than something appended
+to a FASTA afterwards. `HG2_h2.fa` is written to match that path, because QC3
+compares the two.
+
+Without `--foreign` the other six defects are still planted and `PLANTED.tsv`
+says explicitly that the QC1/QC2 one was not — a dataset whose manifest claims
+a defect it does not contain is worse than no defect.
 
 **Check the report against `PLANTED.tsv`**, rather than against expectations:
 it states what the generator did, not what pgqc says about it. A step that
