@@ -1,59 +1,48 @@
 # Quick start
 
-Two ways in: a tiny generated dataset that shows every step, or your own graph.
+## Run the examples
 
-## With the example dataset
+Install PGQC with the optional dependencies and configure the [external tools and databases](deployment.md). The examples use real programs, including FCS-GX. The database and memory requirements still apply to a small input.
 
-The example is built from a **real reference region** and is meant to run with
-the real tools and databases configured — a run where everything is skipped
-teaches nothing. Set the tools and databases up first ([Deployment](deployment.md)).
+In Bash, set the paths for your machine. The installed package includes the two source fragments. Set the data directory to the external databases described in the deployment guide. The code directory contains the versioned `vg` executable. The FCS-GX distribution contains `gx` and `run_gx`.
 
 ```bash
-python3 data/example/make_example.py \
-    --outdir    /tmp/pgqc_example \
-    --reference /path/to/chm13_v2.0.fa \
-    --region    chr1:1000000-1100000 \
-    --data-dir  /path/to/data \
-    --variant   clean
+DATA=/path/to/data
+CODE=/path/to/code
+GX_DIST=/path/to/fcs-gx/dist
+example_args=(--bundled --data-dir "$DATA" --code-dir "$CODE" --gx-dist "$GX_DIST")
+EX="$PWD/example_clean"
+pgqc-example "${example_args[@]}" --variant clean --outdir "$EX"
+common=(--metadata "$EX/metadata.yaml" --config "$EX/config.yaml" --outdir "$EX/out" --threads 4)
+pgqc validate "${common[@]}"
+pgqc run "${common[@]}"
+pgqc-check-example --variant clean --require-preflight --outdir "$EX/out"
 ```
 
-`--region` is 1-based with an **exclusive** end, exactly like
-`samtools faidx chr1:1000000-1100000`. The generator writes a small variation
-graph (two bubbles: one SNP, one 30 bp insertion), the reference and sample
-FASTAs, a metadata file, a config pointing at the real databases, and a real
-NCBI lineage subset for *Homo sapiens*.
+Each command should return 0 on the clean control. Open `$EX/out/report.html` to review the run. The generator counts positions from 1 and excludes the end, so the 100 kb example corresponds to `samtools faidx REF chr1:1000000-1099999`.
 
-Then:
+### Verify the defective variant
+
+Use a fresh directory. The shortened reference gives a preflight warning (1). The full run reports planted failures (2). The final checker should return 0 and write a JSON audit to standard output.
 
 ```bash
-META=/tmp/pgqc_example/metadata.yaml
-CFG=/tmp/pgqc_example/config.yaml
-OUT=/tmp/pgqc_example/out
-
-pgqc validate --metadata $META --config $CFG --outdir $OUT
-pgqc run      --metadata $META --config $CFG --outdir $OUT
+EX="$PWD/example_defective"
+pgqc-example "${example_args[@]}" --variant defective --outdir "$EX"
+common=(--metadata "$EX/metadata.yaml" --config "$EX/config.yaml" --outdir "$EX/out" --threads 4)
+v=0
+pgqc validate "${common[@]}" || v=$?
+test "$v" = 1 || exit 1
+r=0
+pgqc run "${common[@]}" || r=$?
+test "$r" = 2 || exit 1
+pgqc-check-example --variant defective --require-preflight --outdir "$EX/out"
 ```
 
-`validate` takes seconds and should pass before anything else runs.
+Compare `PLANTED.tsv` with the results. Six local defects and a 35 kb foreign insertion exercise eight checks. The 35 kb insertion tests containment and QC2. Sylph may leave the genus unassigned at that length.
 
-Open `$OUT/report.html` when it finishes.
+To test genus assignment, provide the full reference and donor panel, replace `--bundled` with `--reference "$DATA/chm13_v2.0.fa" --region chr1:1000000-4000000 --foreign "$DATA/contam_multi_species_chroms.fa" --foreign-length 1000000`, use a new output directory and add `--require-genus Escherichia` to the checker.
 
-### Seeing what a problem looks like
-
-```bash
-python3 data/example/make_example.py \
-    --outdir /tmp/pgqc_example_defective \
-    --reference /path/to/chm13_v2.0.fa \
-    --region chr1:1000000-1100000 \
-    --variant defective
-```
-
-This plants six defects, each in exactly one place, and records them in
-`PLANTED.tsv`. Check the report against that file rather than against
-expectations: it states what the generator did, not what pgqc says about it.
-
-`data/example/README.md` walks through every command's inputs, parameters and
-outputs on this dataset.
+The examples use an unedited slice as the containment control. Use an independent target-species reference for a real evaluation.
 
 ## With your own graph
 
@@ -122,19 +111,16 @@ are listed as not run rather than silently dropped.
 
 ### 4. Re-running
 
-`--resume` is on by default: a module already finished with unchanged
-parameters is skipped. Changing a parameter invalidates it and everything
-downstream. `--force` recomputes everything.
+`--resume` reuses completed results when the recorded parameters, input file sizes, modification times and required outputs still agree. A new prepare invalidates downstream checks. Use `--force` if a database, tool or input was replaced without a detectable change. A partial `run` excludes results from earlier runs of omitted steps. Standalone `report` reads the module files present in the directory.
 
 ## Exit codes
 
 | code | meaning |
 | :--- | :--- |
-| 0 | everything `PASS` (or `NA`) |
-| 1 | at least one `WARN`, no `FAIL` |
-| 2 | at least one `FAIL` |
-| 3 | the run itself broke (missing input, tool crash) |
-| 4 | every check `SKIPPED` / `NA` |
+| 0 | At least one `PASS` and all other checks `PASS` or `NA` |
+| 1 | At least one `WARN` and no `FAIL` |
+| 2 | At least one `FAIL`, including tool failures or crashes recorded by a module |
+| 3 | Startup error such as invalid metadata or configuration |
+| 4 | No `WARN` or `FAIL` and at least one `SKIPPED`, only `NA` or no results |
 
-A `FAIL` in one QC module stops the modules after it, but the report is still
-written — an incomplete run should look incomplete.
+Independent QC modules continue after a QC `FAIL` by default. Use `--stop-on-fail` to stop at the first QC failure. Check `logs/` for execution errors.

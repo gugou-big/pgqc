@@ -36,7 +36,7 @@ import os
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .. import __version__
-from ..status import Finding, ModuleResult, Status, exit_code, worst
+from ..status import Finding, ModuleResult, Status, exit_code, verdict
 
 #: Modules ``pgqc run`` executes, in order.  One of these with no result makes
 #: the run incomplete.  Mirrors ``cli.PIPELINE`` (minus ``report`` itself);
@@ -67,6 +67,14 @@ def read_result(path: str) -> ModuleResult:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
+        if not isinstance(data, dict) or not isinstance(data.get("findings"), list) or not data["findings"]:
+            raise ValueError("missing or empty findings")
+        if any(not isinstance(f, dict) or not isinstance(f.get("check_id"), str)
+               for f in data["findings"]):
+            raise ValueError("invalid finding or check ID")
+        if (not isinstance(data.get("databases", []), list)
+                or any(not isinstance(db, dict) for db in data.get("databases", []))):
+            raise ValueError("invalid database list")
         return ModuleResult.from_dict(data)
     except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
         raise UnreadableResult(f"{path}: {exc}") from exc
@@ -82,11 +90,12 @@ def read_record(path: str) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _not_run_finding(module: str) -> Dict[str, Any]:
+def _not_run_finding(module: str, excluded: bool = False) -> Dict[str, Any]:
     return Finding(
         check_id=f"REPORT.NOT_RUN.{module.upper()}",
         status=NOT_RUN,
-        message=f"{module}: no result in this output directory",
+        message=(f"{module} was not included in this run" if excluded
+                 else f"{module}: no result in this output directory"),
         action=f"Run 'pgqc {module}' (or 'pgqc run') to include it").to_dict()
 
 
@@ -100,7 +109,9 @@ def _unreadable_finding(module: str, problem: str) -> Dict[str, Any]:
 
 
 def collect(outdir: str, modules: Optional[Sequence[str]] = None,
-            optional: Optional[Sequence[str]] = None
+            optional: Optional[Sequence[str]] = None,
+            included: Optional[Sequence[str]] = None,
+            excluded_modules: Sequence[str] = ()
             ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """``(module entries, run records)`` for every module of the pipeline.
 
@@ -126,12 +137,18 @@ def collect(outdir: str, modules: Optional[Sequence[str]] = None,
     records: List[Dict[str, Any]] = []
     for name in names:
         path = os.path.join(outdir, name, "summary.json")
-        ran = os.path.exists(path)
+        # Previous results may exist after --skip, --until or --stop-on-fail.
+        # Keep them on disk and constrain both the HTML and JSON to this invocation.
+        excluded = (name in excluded_modules or
+                    (included is not None and name in expected and name not in included))
+        ran = not excluded and os.path.exists(path)
         problem = ""
         entry = ModuleResult(module=name).to_dict()
         if ran:
             try:
                 entry = read_result(path).to_dict()
+                if entry["module"] != name:
+                    raise UnreadableResult(f"{path}: expected module {name}")
             except UnreadableResult as exc:
                 problem = str(exc)
                 entry["findings"] = [_unreadable_finding(name, problem)]
@@ -139,7 +156,7 @@ def collect(outdir: str, modules: Optional[Sequence[str]] = None,
                 entry["counts"] = {s.value: 0 for s in Status}
                 entry["counts"][Status.FAIL.value] = 1
         elif name in expected:
-            entry["findings"] = [_not_run_finding(name)]
+            entry["findings"] = [_not_run_finding(name, excluded)]
             entry["status"] = NOT_RUN.value
             entry["counts"] = {s.value: 0 for s in Status}
             entry["counts"][NOT_RUN.value] = 1
@@ -148,12 +165,38 @@ def collect(outdir: str, modules: Optional[Sequence[str]] = None,
         entry["problem"] = problem
         entries.append(entry)
 
-        rec = read_record(os.path.join(outdir, "logs", f"{name}.run.json"))
+        rec = None if excluded else read_record(os.path.join(outdir, "logs", f"{name}.run.json"))
         if rec is not None:
             rec = dict(rec)
             rec["module"] = name
             records.append(rec)
     return entries, records
+
+
+def excluded_outputs(outdir: str, skip: Optional[Sequence[str]] = None) -> Dict[str, List[int]]:
+    """Keep excluded summaries out of re-rendered reports until regenerated.
+
+    A user can run an individual module after a partial pipeline. A newer
+    module summary should then become visible without rerunning the pipeline.
+    """
+    previous = {}
+    if skip is None:
+        payload = read_record(os.path.join(outdir, "summary.json")) or {}
+        previous = payload.get("excluded_outputs", {})
+        if not isinstance(previous, dict):
+            return {}
+    marked = {}
+    for name in PIPELINE + OPTIONAL:
+        if name not in (previous if skip is None else skip):
+            continue
+        try:
+            stat = os.stat(os.path.join(outdir, name, "summary.json"))
+        except OSError:
+            continue
+        stamp = [stat.st_size, stat.st_mtime_ns]
+        if skip is not None or previous.get(name) == stamp:
+            marked[name] = stamp
+    return marked
 
 
 def build_summary(entries: List[Dict[str, Any]], records: List[Dict[str, Any]],
@@ -166,7 +209,7 @@ def build_summary(entries: List[Dict[str, Any]], records: List[Dict[str, Any]],
     """
     results = [ModuleResult.from_dict(e) for e in entries]
     findings = [f for r in results for f in r.findings]
-    overall = worst(f.status for f in findings)
+    overall = verdict(f.status for f in findings)
     problems = sorted(
         (f for f in findings if f.status in (Status.FAIL, Status.WARN)),
         key=lambda f: (0 if f.status is Status.FAIL else 1, f.check_id))

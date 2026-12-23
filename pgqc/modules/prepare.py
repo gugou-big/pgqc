@@ -40,6 +40,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .. import fasta as fasta_mod
@@ -454,8 +455,11 @@ def _step_vcf(md: Metadata, gbz: Optional[str], outdir: str, logdir: str,
               lang: str, threads: int) -> Optional[str]:
     """Deconstruct VCF against the declared reference path.
 
-    Skipped without a reference: ``vg deconstruct -P`` needs a path prefix, and
-    guessing one is how the research script used to mis-assign variants.
+    Skipped without a reference.  The GBZ stores paths with an added thread
+    suffix (``CHM13#0#chr1#0``) and vg 1.78 rejects ``-P CHM13`` on such a
+    graph even though the path is listed.  Resolve the declared reference name
+    to exact GBZ path name(s) first, then pass each with ``-p``.  Never guess
+    an unrelated path: a wrong reference would silently mis-assign variants.
     """
     out = os.path.join(outdir, "graph.deconstruct.vcf.gz")
     if not md.reference_name:
@@ -488,12 +492,33 @@ def _step_vcf(md: Metadata, gbz: Optional[str], outdir: str, logdir: str,
 
     plain = os.path.join(outdir, "graph.deconstruct.vcf")
     part = plain + ".part"
-    # -P is the reference path prefix.  It is never guessed: a wrong prefix makes
-    # vg deconstruct silently drop variants, which is how the research script
-    # used to mis-assign them.
-    runner.run([tools["vg"], "deconstruct", "-r", pb, "-t", str(threads),
-                "-P", md.reference_name, gbz],
-               logdir=logdir, label="vg_deconstruct", inputs=[pb, gbz],
+    # vg appends a GBWT thread id to paths in GBZ (CHM13#0#chr1 becomes
+    # CHM13#0#chr1#0).  `vg paths -L -x` lists exactly those stored names.
+    # Select only names beginning with the declared reference sample and pass
+    # them verbatim with -p; never fall back to an unrelated path.
+    listing = os.path.join(outdir, ".vg_paths.list")
+    runner.run([tools["vg"], "paths", "-L", "-x", gbz],
+               logdir=logdir, label="vg_paths_list", inputs=[gbz],
+               outputs=[listing], stdout_path=listing)
+    with open(listing, encoding="utf-8", errors="replace") as fh:
+        gbz_paths = [ln.strip() for ln in fh if ln.strip()]
+    os.remove(listing)
+    reference = md.reference_name
+    selected = [p for p in gbz_paths if p == reference or p.startswith(reference + "#")]
+    if not selected:
+        findings.append(_f(
+            "PREPARE.VCF", Status.FAIL, "E_TOOL_FAILED", lang,
+            observed="vg deconstruct",
+            detail=f"declared reference '{reference}' matches no GBZ path; "
+                   f"available paths include {gbz_paths[:5]}"))
+        return None
+    # -C asks vg to use the contig name (chr1) when there is one reference
+    # sample, so the VCF CHROM matches the reference FASTA index used by QC1.
+    cmd = [tools["vg"], "deconstruct", "-r", pb, "-t", str(threads), "-C"]
+    for path_name in selected:
+        cmd += ["-p", path_name]
+    cmd.append(gbz)
+    runner.run(cmd, logdir=logdir, label="vg_deconstruct", inputs=[pb, gbz],
                outputs=[part], stdout_path=part)
     if not os.path.exists(part) or os.path.getsize(part) == 0:
         findings.append(_f(
@@ -614,6 +639,35 @@ def _extract_one(gbz: str, stem: str, path_names: List[str], out_fa: str,
     return True
 
 
+def _gbz_name_map(gbz: str, outdir: str, logdir: str,
+                  tools: Dict[str, str]) -> Dict[str, str]:
+    """Map GFA/table path names to the names stored inside this GBZ.
+
+    vg 1.78 appends a GBWT thread suffix to every path in a GBZ
+    (``HG1#1#chr1`` becomes ``HG1#1#chr1#0``).  ``vg paths -F -p`` expects the
+    stored name, while path_lengths() uses the GFA P-line name.  Ask vg for
+    the stored names and accept both the verbatim name and the name without
+    its trailing numeric thread suffix.
+    """
+    listing = os.path.join(outdir, ".vg_paths_names.txt")
+    try:
+        runner.run([tools["vg"], "paths", "-L", "-x", gbz],
+                   logdir=logdir, label="vg_paths_names", inputs=[gbz],
+                   outputs=[listing], stdout_path=listing)
+        with open(listing, encoding="utf-8", errors="replace") as fh:
+            names = [ln.strip() for ln in fh if ln.strip()]
+    finally:
+        if os.path.exists(listing):
+            os.remove(listing)
+    aliases: Dict[str, str] = {}
+    for name in names:
+        aliases[name] = name
+        base, sep, suffix = name.rpartition("#")
+        if sep and suffix.isdigit():
+            aliases.setdefault(base, name)
+    return aliases
+
+
 def _step_haplotypes(md: Metadata, gbz: Optional[str], idx: Optional[PathIndex],
                      p_gfa: Optional[str], outdir: str, logdir: str,
                      tools: Dict[str, str], cfg: Dict[str, Any],
@@ -646,6 +700,8 @@ def _step_haplotypes(md: Metadata, gbz: Optional[str], idx: Optional[PathIndex],
         findings.append(_skipped("PREPARE.HAPLOTYPES", missing, tools,
                                  "the haplotype FASTAs and sketches"))
         return
+
+    gbz_names = _gbz_name_map(gbz, outdir, logdir, tools)
 
     # The reference path is not a sample haplotype: PanSN marks it HAP 0.
     ref_lower = md.reference_name.lower() if md.reference_name else ""
@@ -720,8 +776,11 @@ def _step_haplotypes(md: Metadata, gbz: Optional[str], idx: Optional[PathIndex],
                     action="Run without --sketch-only to extract it"))
                 continue
 
-            if not os.path.exists(fa):
-                if not _extract_one(gbz, stem, names, fa, logdir, tools):
+            # A fresh prepare can follow a changed graph of identical length.
+            # Only --sketch-only explicitly asks us to consume an existing FASTA.
+            if not sketch_only:
+                extract_names = [gbz_names.get(name, name) for name in names]
+                if not _extract_one(gbz, stem, extract_names, fa, logdir, tools):
                     findings.append(_f(
                         "PREPARE.HAPLOTYPE.EXTRACT", Status.FAIL, "E_TOOL_FAILED",
                         lang, sample=s.name, hap=hap, observed=stem,

@@ -83,7 +83,7 @@ DEFAULTS: Dict[str, Any] = {
         # the 0.95 decision boundary a 95% CI half-width of 0.0096 -- below the 0.01 that keeps
         # a 5% contaminant (0.95) separable from a clean sample (1.00).  n = 1.96^2*p*(1-p)/h^2
         # with p=0.95, h=0.01.  The previous 100,000 corresponded to a 3 Gb genome and could
-        # never be met by a QC1 sample, so the warning fired on every sample and carried no
+        # never be met by a small QC1 sample, so the warning fired on every sample and carried no
         # information.  2,000 is met by a 100 Mb sample (about 3,040 hashes) but not by a
         # 10 Mb one (about 300), which is the intended distinction.
         "min_sketch_size": 2_000,
@@ -99,6 +99,9 @@ DEFAULTS: Dict[str, Any] = {
         "taxonomy_gtdb": "",
         "taxonomy_euk": "",
         "taxonomy_viral": "",
+        # Sparse eukaryote assembly sketches often lack enough doubletons for
+        # the Sylph default (3). Keep the other databases at their native setting.
+        "sylph_min_count_correct": 1,
         # sylph hit filter and roll-up.
         "min_ani": 90.0,
         # Ranking is by abundance; ANI only breaks near-ties: among taxa within
@@ -139,10 +142,9 @@ DEFAULTS: Dict[str, Any] = {
         # Path of FCS-GX's blast_names_mapping.tsv when it is not next to the
         # gx binary or the gx database.
         "gx_blast_names_map": "",
-        # calibrated per-rank thresholds TSV (qc2_calibrate_thresholds output).
+        # Optional per-rank TSV. Use min_hit_coverage to distinguish hit and report fractions.
         "thresholds": "",
-        # probe extraction: skip SNPs and require phased genotypes, as the
-        # validated pipeline ran it.
+        # Only haplotype mode checks phasing. Allele probes use carrier membership.
         "skip_snps": True,
         "require_phased": True,
         # Adapter matching.  tiered is the default: an exact scan only finds an
@@ -152,14 +154,20 @@ DEFAULTS: Dict[str, Any] = {
         # remains available for callers that want the stricter claim.
         "adapter_match_mode": "tiered",
         "adapter_tiers": "50:0.98,100:0.94,200:0.90",
+        # Keep short exact matches in a separate file and outside the QC verdict.
+        "adapter_short_review": True,
+        "adapter_short_min": 28,
+        # Optional second pass over explicit zero-overlap GFA links.
+        "adapter_junction_review": False,
         "vector_min_hits": 5,
         "vector_min_run": 0,
         "provenance": {
-            "source": "QC2 threshold panel run 261208 (qc2_thresholds.tsv)",
-            "dataset": "HPRC chr10 + 12-species panel, 72 samples",
-            "date": "2026-12-08",
-            "caveat": "cross_order / within_order / within_family have no positive "
-                      "samples in the calibration set and are not calibrated",
+            "source": "Built-in screening defaults (pgqc.scripts.qc2_pan_fcs_report)",
+            "dataset": "Human chr10 simulations, 72-sample panel and 30-sample linprobe",
+            "date": "2026-12",
+            "caveat": "cross_order, within_order and within_family are not calibrated. "
+                      "Sensitivity to short insertions and close relatives is limited. "
+                      "Independent validation is pending.",
         },
     },
     "qc3": {
@@ -387,6 +395,12 @@ def resolve_paths(cfg: Dict[str, Any], base: str) -> Dict[str, Any]:
         if not isinstance(node, dict):
             continue
         value = node.get(path[-1])
+        if dotted == "qc1.reference_fasta" and isinstance(value, list):
+            node[path[-1]] = [
+                v if not v or _is_any_absolute(v) else os.path.normpath(os.path.join(base, v))
+                for v in value
+            ]
+            continue
         if not isinstance(value, str) or not value.strip():
             continue
         if _is_any_absolute(value):

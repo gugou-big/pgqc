@@ -133,7 +133,6 @@ class FastProbeWriter:
 
         self.next_id = start_id
         self.written_count = 0  # unique probes actually written by this writer (excludes start_id offset)
-        self.digest_to_probe_id: Dict[str, str] = {}
 
         # Write metadata header
         self.metadata.write(
@@ -191,7 +190,7 @@ class FastProbeWriter:
             alt_spans: Sequence[Tuple[int, int, int, int]] = (),
     ) -> Tuple[str, bool]:
         """
-        Add a FASTA sequence if unseen and always emit one metadata row.
+        Write one FASTA record and one metadata row for each probe origin.
 
         Batches writes for performance.
         """
@@ -206,19 +205,15 @@ class FastProbeWriter:
             digest_size=16,
         ).hexdigest()
 
-        probe_id = self.digest_to_probe_id.get(digest)
-        is_new = probe_id is None
-
-        if is_new:
-            probe_id = f"PGGX{self.next_id:012d}"
-            self.next_id += 1
-            self.written_count += 1
-            self.digest_to_probe_id[digest] = probe_id
-
-            # Buffer FASTA (no line wrapping for speed)
-            self.fasta_buffer.append(
-                f">{probe_id}|type={probe_type}|chrom={chrom}\n{sequence}\n"
-            )
+        # An identical sequence can represent distinct genomic coordinates,
+        # or different haplotypes. Downstream evidence is indexed by probe ID.
+        # The digest is content provenance, not the key for carrier metadata.
+        probe_id = f"PGGX{self.next_id:012d}"
+        self.next_id += 1
+        self.written_count += 1
+        self.fasta_buffer.append(
+            f">{probe_id}|type={probe_type}|chrom={chrom}\n{sequence}\n"
+        )
 
         # Count variants BEFORE truncating: labels carry the full ALT sequence,
         # so long insertions fill the limit after one or two entries and a
@@ -254,7 +249,7 @@ class FastProbeWriter:
         if self.buffer_size >= self.FLUSH_THRESHOLD:
             self._flush()
 
-        return probe_id, is_new
+        return probe_id, True
 
 
 def get_record_genotypes(
@@ -296,7 +291,7 @@ def make_variant(
     Unsupported symbolic alleles are skipped as a whole.
     If skip_snps is True, SNPs are skipped.
     """
-    if pass_only and record.filter.keys() not in (set(), {"PASS"}):
+    if pass_only and set(record.filter.keys()) not in (set(), {"PASS"}):
         return None
 
     if not record.alts:
@@ -601,7 +596,8 @@ def emit_haplotype_probes(
     )
 
     for sample_index, sample_name in enumerate(samples):
-        for hap_index in (0, 1):
+        ploidy = max((len(v.genotypes[sample_index] or ()) for v in block), default=0)
+        for hap_index in range(ploidy):
             selected_alleles: List[int] = []
             valid = True
 
@@ -794,8 +790,8 @@ def process_chromosome(
     vcf = pysam.VariantFile(vcf_path)
 
     # Use plain text temp files (no gzip for speed)
-    temp_fasta = os.path.join(temp_dir, f"probes_{chrom}_{worker_id}.fa")
-    temp_metadata = os.path.join(temp_dir, f"metadata_{chrom}_{worker_id}.tsv")
+    temp_fasta = os.path.join(temp_dir, f"probes_{worker_id}.fa")
+    temp_metadata = os.path.join(temp_dir, f"metadata_{worker_id}.tsv")
 
     writer = FastProbeWriter(
         fasta_path=temp_fasta,
@@ -929,11 +925,11 @@ def fast_concatenate_files(
     print("\nFast concatenation with streaming compression...", file=sys.stderr)
     concat_start = time.time()
 
-    temp_by_chrom = {}
-    for fasta_path, metadata_path in temp_files:
-        basename = os.path.basename(fasta_path)
-        chrom = basename.split("_")[1]
-        temp_by_chrom[chrom] = (fasta_path, metadata_path)
+    # Sequential processing and starmap both preserve the submitted order.
+    # Deriving a contig name from a file name loses scaffolds with underscores.
+    if len(temp_files) != len(chromosome_order) or len(set(chromosome_order)) != len(chromosome_order):
+        raise ValueError("Mismatched chromosome list and worker outputs")
+    temp_by_chrom = dict(zip(chromosome_order, temp_files))
 
     n_fasta_bytes = 0
     n_metadata_rows = 0
@@ -946,9 +942,6 @@ def fast_concatenate_files(
 
     try:
         for chrom in chromosome_order:
-            if chrom not in temp_by_chrom:
-                continue
-
             fasta_path, _ = temp_by_chrom[chrom]
             print(f"  FASTA {chrom}...", file=sys.stderr, flush=True)
 
@@ -979,9 +972,6 @@ def fast_concatenate_files(
         meta_out.write(HEADER)
 
         for chrom in chromosome_order:
-            if chrom not in temp_by_chrom:
-                continue
-
             _, metadata_path = temp_by_chrom[chrom]
             print(f"  Metadata {chrom}...", file=sys.stderr, flush=True)
 
@@ -1280,7 +1270,7 @@ def main() -> int:
 
     # Pre-allocate ID ranges per chromosome to avoid global renumbering at merge.
     # Each worker writes its own ID space; merge is a simple concatenation.
-    # Buffer factor of 3: safe upper bound for (n_variants * n_samples * 2 haplotypes).
+    # This is only a reservation. Verify each range before concatenation.
     id_offsets = []
     current_offset = 1
     for region in chromosome_regions:
@@ -1314,25 +1304,36 @@ def main() -> int:
             print(f"\nProcessing chromosomes in parallel with {n_workers} workers...",
                   file=sys.stderr)
 
-            with mp.Pool(processes=n_workers) as pool:
-                tasks = [
-                    (
-                        args.reference,
-                        args.vcf,
-                        region.chrom,
-                        samples,
-                        args,
-                        temp_dir,
-                        idx,
-                        id_offsets[idx],
-                    )
-                    for idx, region in enumerate(chromosome_regions)
-                ]
-                results = pool.starmap(process_chromosome, tasks)
+            tasks = [
+                (
+                    args.reference,
+                    args.vcf,
+                    region.chrom,
+                    samples,
+                    args,
+                    temp_dir,
+                    idx,
+                    id_offsets[idx],
+                )
+                for idx, region in enumerate(chromosome_regions)
+            ]
+            try:
+                pool = mp.Pool(processes=n_workers)
+            except PermissionError:
+                print("Worker pool unavailable. Processing chromosomes sequentially.", file=sys.stderr)
+                results = [process_chromosome(*task) for task in tasks]
+            else:
+                with pool:
+                    results = pool.starmap(process_chromosome, tasks)
 
             temp_files = [(fa, md) for fa, md, _ in results]
             all_stats = [st for _, _, st in results]
 
+        for i, st in enumerate(all_stats):
+            if st["chrom"] != chromosome_regions[i].chrom:
+                raise ValueError("Unexpected chromosome in worker output")
+            if i + 1 < len(id_offsets) and id_offsets[i] + st["n_unique_probes"] > id_offsets[i + 1]:
+                raise ValueError(f"Probe ID range exhausted on {st['chrom']}")
         # Aggregate statistics
         total_input_records = sum(s["n_input_records"] for s in all_stats)
         total_supported_records = sum(s["n_supported_records"] for s in all_stats)
@@ -1381,6 +1382,8 @@ def main() -> int:
             chromosome_order=chromosome_order,
         )
 
+        if n_metadata != total_local_probes or n_metadata != total_allele_sources + total_haplotype_sources:
+            raise ValueError("FASTA and carrier metadata counts disagree")
         overall_elapsed = time.time() - overall_start
 
         print("\n" + "=" * 80, file=sys.stderr)
@@ -1406,4 +1409,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-

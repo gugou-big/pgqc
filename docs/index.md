@@ -1,66 +1,43 @@
-# pgqc
+---
+hide:
+  - toc
+---
 
-Quality control for **pangenome graphs and their companion haplotype
-assemblies**.
+<div class="pg-cover" markdown="1">
+<p class="pg-kicker">PANGENOME QUALITY CONTROL</p>
 
-`pgqc` checks assembly-level and graph-level integrity and consistency of a
-*built* pangenome graph before it enters a database. It does **not** do
-read-level QC, gene annotation, BUSCO, or any sequence-content analysis.
+# PGQC
 
-## What it covers
+Check graph integrity, foreign sequence and agreement with haplotype assemblies before submitting a pangenome. Trace a finding from the overview to the affected sample in one offline report.
 
-| Aspect | Coverage |
-| :--- | :--- |
-| Organisms | animals, plants, prokaryotes |
-| Graph formats | GFA 1.0 (P lines), GFA 1.1 (W lines), GBZ, ODGI, rGFA |
-| Build methods | any — the pipeline branches on *whether a usable reference path exists*, never on the builder's name |
-| Level | assembly + graph only |
-
-## The checks
-
-| ID | Check | What it detects |
-| :--- | :--- | :--- |
-| `stats` | Graph statistics and topology | malformed segments/links/paths, isolated nodes, loops, hubs, path-length mismatches |
-| `qc1` | Species identity | mislabelled samples, foreign sequence at genus level and above |
-| `qc2` | Foreign contamination | cross-species sequence via FCS-GX (probe or merge mode), vector/adapter carry-over |
-| `qc3` | Graph–assembly consistency | regions present in the graph but absent from the assembly, and vice versa |
-| `qc4` | Genome size | per-sample haploid size outside the species' accepted range |
-| `qc5` | Abnormally short sequences | paths below a user-defined length threshold |
-
-Every check emits one of five statuses — `PASS`, `WARN`, `FAIL`, `SKIPPED`,
-`NA` — with a reason code, the observed value, the threshold that was applied
-and a suggested action. A check that could not run is never reported as a pass.
-
-Results are written as a self-contained HTML report (bilingual, no CDN) and as
-machine-readable `summary.json` for database ingestion.
-
-## Where to go next
-
-<div class="grid cards" markdown>
-
-- **New here?** [Install](install.md), then [Quick start](quickstart.md).
-
-- **Preparing a run?** [Metadata](metadata.md) and
-  [Configuration](configuration.md).
-
-- **Looking up a flag?** [Commands](commands.md).
-
-- **Reading a result?** [Output and status](output.md).
-
-- **Deploying on a cluster?** [Deployment](deployment.md).
+[Quick start](quickstart.md) [Install PGQC](install.md)
 
 </div>
 
-## Status of this project
+## Choose a check
 
-The package is complete and its unit tests pass, but it has **not yet been run
-end to end against a real pangenome graph with the full toolchain**. The
-algorithms come from a research pipeline that was validated on real data; the
-packaging around them is new. See [Deployment](deployment.md) for what a first
-real run should check.
+| Step | Check | What to look for |
+| :-- | :-- | :-- |
+| `STATS` | Graph structure | Isolated nodes, loops, abnormal links and path lengths |
+| `QC1` | Species identity | Agreement with an external reference and taxonomic clues for flagged samples |
+| `QC2` | Contamination | Foreign sequence in variant probes or independently screened haplotypes, vectors and adapters |
+| `QC3` | Graph and assembly | Differences between haplotype paths and their assemblies |
+| `QC4` | Genome size | Haploid lengths outside the expected range for the species |
+| `QC5` | Short sequences | Paths shorter than the specified length |
 
-## Documentation language
+## Prepare a run
 
-This site is available in English and 中文 — use the language switch in the
-header. The working design documents in `docs/design/` are Chinese only and are
-not part of this site.
+<div class="pg-guide" markdown="1">
+
+- [Describe your data](metadata.md) Identify the species, reference paths, samples and haplotypes.
+- [Configure PGQC](configuration.md) Set tool paths, databases and thresholds.
+- [Run checks](commands.md) Start the pipeline or repeat an individual step.
+- [Read the report](output.md) Review findings by step and use the structured output.
+
+</div>
+
+## Inputs and outputs
+
+PGQC accepts GFA 1.0 P lines, GFA 1.1 W lines, GBZ, ODGI and rGFA. Available checks depend on reference paths, companion files and installed tools. See [deployment](deployment.md) for cluster setup.
+
+The bilingual HTML report includes issue filters and per-step results. Use `summary.json` for batch processing. Review **PASS**, **WARN**, **FAIL**, **SKIPPED** and **NA** separately. Neither **SKIPPED** nor **NA** provides evidence that a check passed.

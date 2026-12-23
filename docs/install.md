@@ -7,6 +7,14 @@
 
 ## Python package
 
+Download the wheel from [GitHub Releases](https://github.com/gugou-big/pgqc/releases) and run this command in the download folder.
+
+```bash
+python -m pip install "./pgqc-0.2.0-py3-none-any.whl[all]"
+```
+
+For development, install from the source checkout.
+
 ```bash
 python -m pip install -e ".[all]"
 ```

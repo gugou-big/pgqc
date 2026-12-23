@@ -1,10 +1,39 @@
-# pgqc — PanGenome Quality Control
+# PGQC — PANGENOME QUALITY CONTROL
 
 Quality control for **pangenome graphs and their companion haplotype assemblies**.
 
 `pgqc` checks assembly-level and graph-level integrity and consistency of a *built*
-pangenome graph before it enters a database. It does **not** do read-level QC, gene
-annotation, BUSCO, or any sequence-content analysis.
+pangenome graph before it enters a database. It focuses on assembly and graph QC. Read-level QC, gene annotation and BUSCO are outside its scope.
+
+## Try the real-tool example
+
+Install from a [release](https://github.com/gugou-big/pgqc/releases) or run
+`python -m pip install ".[all]"` in the project directory. Both source
+fragments ship with the wheel.
+
+```bash
+pgqc-example --bundled --variant clean     --outdir example_clean
+pgqc-example --bundled --variant defective --outdir example_defective
+```
+
+Configure external tools and databases before running QC. The
+[quick start](docs/quickstart.md) and [中文指南](docs/quickstart.zh.md)
+include the expected exit codes and independent checks for both examples.
+
+## What's new in 0.2.0
+
+- QC1 aggregates distinct reference genomes within each profile. For sparse
+  eukaryote profiles, Sylph's minimum correction count defaults to 1.
+  Use `--sylph-min-count-correct 3` to restore the stricter setting.
+- QC2 uses variant probes by default. Use `pgqc run --qc2-mode linear`
+  or `pgqc qc2 --mode linear` to screen each haplotype on its own. The
+  deprecated `merge` alias now performs the same per-haplotype runs.
+- UniVec hits of 50, 100 and 200 bp require at least 98%, 94% and 90%
+  identity, respectively. Short exact 28–49 bp matches go to a separate
+  review file. Use `--adapter-short-min 25` to include 25–27 bp matches
+  or `--adapter-junction-review` for single 0M graph links.
+- The offline report has a bilingual overview, step tabs, status filters
+  and search. See the [example walkthrough](data/example/README.md).
 
 ## Scope
 
@@ -21,7 +50,7 @@ annotation, BUSCO, or any sequence-content analysis.
 | :--- | :--- | :--- |
 | `stats` | Graph statistics and topology | malformed segments/links/paths, isolated nodes, loops, hubs, path-length mismatches |
 | `qc1` | Species identity | mislabelled samples, foreign sequence at genus level and above |
-| `qc2` | Foreign contamination | cross-species sequence via FCS-GX (probe or merge mode), vector/adapter carry-over |
+| `qc2` | Foreign contamination | cross-species sequence via FCS-GX (probe or per-haplotype linear mode), vector/adapter carry-over |
 | `qc3` | Graph–assembly consistency | regions present in the graph but absent from the assembly, and vice versa |
 | `qc4` | Genome size | per-sample haploid size outside the species' accepted range |
 | `qc5` | Abnormally short sequences | paths below a user-defined length threshold |
@@ -45,7 +74,7 @@ pgqc qc5        abnormally short sequences
 pgqc report     aggregate report (HTML + summary.json)
 pgqc run        run the whole pipeline in order
 pgqc db         database management (list / download / check / info)
-pgqc util       helpers (formats / annotate-bed / compare-samples / clip)
+pgqc util       format information (formats)
 ```
 
 All commands share `--metadata`, `--outdir`, `--tmpdir`, `--threads` (a single total
@@ -54,10 +83,7 @@ thread budget, distributed internally so jobs never oversubscribe), `--config`,
 
 ## Status
 
-**Stages 1–5 are implemented: the skeleton, `validate`, `prepare`, `stats`, the
-five QC modules `qc1`–`qc5`, and `report`.** Stage 6 added the example dataset,
-stage 7 the bilingual documentation site, and stage 8 the licence audit and
-performance baselines. What exists today:
+The package includes these components.
 
 | Component | State |
 | :--- | :--- |
@@ -79,7 +105,7 @@ performance baselines. What exists today:
 | `pgqc stats` | GFA well-formedness (malformed records, links to unknown segments, unknown sequence lengths, mixed `P`/`W`, duplicate segments, duplicate path names, star sequences), the topological hard checks (isolated nodes, self-loop fraction, hub degree, no variation) — thresholds configurable — and path coverage (`sample × hap × contig` completeness and duplicates) |
 | `pgqc prepare` | P-line GFA, GBZ, ODGI, snarls + deconstruct VCF with an explicit reference prefix, the path table, and per-haplotype extraction that is **verified against the path table before anything consumes it**, then sketched. Writes a manifest of every product and every verification. `--rgfa-walks` appends externally built sample walks to a reconstructed rGFA |
 | `pgqc qc1` | species identity: reference containment, VCF allele scoring, contamination containment and sylph assignment — per-database top-k, genus-level identification ranked by abundance (ANI only as a tie-breaker) |
-| `pgqc qc2` | foreign contamination: FCS-GX probe pipeline (variant probes → align → taxify → interval report), merge fallback for reference-free graphs (capped at WARN), optional UniVec adapter/vector scan |
+| `pgqc qc2` | foreign contamination: FCS-GX probe pipeline (variant probes → align → taxify → interval report), per-haplotype linear fallback for reference-free graphs (capped at WARN), optional UniVec adapter/vector scan |
 | `pgqc qc3` | graph–assembly consistency: haplotype-vs-haplotype comparison, length-ratio gate, sourmash/KMC scoring, mismatch localisation |
 | `pgqc qc4` | genome size: per-sample haploid size against the taxon's accepted range from a genome-size table |
 | `pgqc qc5` | abnormally short sequences: paths below `qc5.short_threshold_bp` |
@@ -87,38 +113,16 @@ performance baselines. What exists today:
 | `pgqc report` | reads every `<outdir>/<module>/summary.json` and run record, then writes the aggregate `summary.json`, a self-contained bilingual `report.html` (inline CSS/JS, no CDN, paginated tables, FAIL in bold red, in-page zh/en toggle) and one `report.html` per module. A module that never ran is listed as not run rather than dropped; an unreadable result file is a FAIL, not an absence. Works from an output directory alone — no metadata needed |
 | `pgqc cli` | every command parses, resolves its inputs and reports a plan (`--dry-run`); `--resume` reuses a module only when its status, parameter hash and result file all still agree, and is wired to every command path |
 
-618 unit tests pass.
+## Verification
 
-**What has and has not been run.** `validate` and `stats` are pure Python over
-GFA text and were exercised end to end, including on malformed graphs. `prepare`
-drives `vg`, `odgi`, `bgzip`, `tabix` and `sourmash`: its tool-free parts were
-run, and where a tool is absent the step reports `SKIPPED` with the reason
-instead of failing quietly. The tool invocations themselves follow the research
-script that was validated on real data, but **the GBZ path (no `vg` on the build
-machine), ODGI detection, and behaviour on a real HPRC graph have not been
-executed yet** — that needs a machine with the tools and a real graph.
+Run `python -m pytest tests/ -q` for the regression suite. Verify an installation
+on Linux with both the [clean control and the defective example](data/example/README.md).
+The checker compares the resulting calls with the planted events and requires
+the actual probe, GX and adapter outputs. The clean control should return 0.
+For the defective example, expect preflight 1, run 2 and checker 0.
 
-`qc1`–`qc5` each drive algorithm scripts that were validated on real data; the
-algorithms themselves are unchanged (a thin wrapper maps parameters, checks the
-products and maps results to statuses). They were exercised where they can be
-exercised without the external tools: `qc3`'s length-ratio gate and identity
-checks, `qc4`/`qc5` end to end on a synthetic graph, `qc1`'s containment path on
-a synthetic signature, and every module's skip/NA/FAIL reason when a database or
-tool is missing. **Not yet run here**: `vg`/`odgi`/`sourmash`/`KMC` steps,
-FCS-GX (`gx`, `run_gx`), `pysam`-dependent probe extraction, and anything against
-a real HPRC graph — those need the server.
-
-`report` was run end to end on a synthetic output directory containing FAIL,
-WARN, PASS, NA and not-run modules, plus a corrupt result file, in both
-languages. Its HTML was checked structurally (well-formed, no external
-reference, no unfilled placeholder) and its JavaScript was reviewed statically;
-**the toggle and the pager have not been exercised in a browser on this
-machine**, so they are the first thing to click after installing.
-
-Stages 6–8 are done: the example dataset and its walk-through, the bilingual
-documentation site, the licence audit and the performance baselines. A smoke
-test wired into CI still depends on knowing how the planted defects are actually
-reported, which needs a run with the real tools.
+Small examples verify the integration of the tools. Sensitivity, false alarms,
+resource use and performance on a full HPRC graph require separate benchmarks.
 
 ## Documentation
 
@@ -198,8 +202,7 @@ reported as SKIPPED with its name instead of crashing. `stats`, `qc4`, `qc5` and
 | Species genome sizes | QC4 | small | manual download + path |
 
 All databases support offline use (manual download + explicit path in the config). The
-version and date of every database actually used are recorded in the report, so a result
-can be reproduced.
+report shows available provenance. Save the database releases and checksums with each benchmark.
 
 ## Resource notes
 

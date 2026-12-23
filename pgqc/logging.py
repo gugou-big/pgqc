@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -58,6 +59,11 @@ def tool_version(cmd: List[str]) -> Optional[str]:
     except (OSError, subprocess.TimeoutExpired):
         return None
     out = (r.stdout or r.stderr or "").strip()
+    if cmd[-1:] == ["--help"]:
+        # GX prints its build revision below the subcommands. Its --version
+        # response in v0.5.5 is an argument error.
+        m = re.search(r"(?:^|;\s*)git:\s*([^;\s]+)", out, re.MULTILINE)
+        return m.group(1) if m else None
     return out.splitlines()[0].strip() if out else None
 
 

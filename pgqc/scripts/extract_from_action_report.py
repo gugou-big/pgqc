@@ -13,6 +13,7 @@ the per-haplotype truth from lift_truth_to_consensus.py; a haplotype is its own
 coordinate system and merging them would inflate recall).
 """
 import argparse
+import csv
 import sys
 from collections import defaultdict
 
@@ -38,10 +39,11 @@ def parse_seq_id(seq_id: str):
     return base, seg_start, seg_end
 
 
-def main() -> int:
+def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Extract contamination intervals from FCS-GX action report.")
     ap.add_argument("--report", required=True)
     ap.add_argument("--contig", default="chr10")
+    ap.add_argument("--sequence-map", help="PGQC gx_sequences.tsv mapping GX IDs to haplotypes and contigs")
     ap.add_argument("--actions", default="EXCLUDE,TRIM,FIX",
                     help="Default keeps FIX (local contamination to be masked). "
                          "Do NOT narrow this to EXCLUDE,TRIM for mid-sequence insertions.")
@@ -52,10 +54,20 @@ def main() -> int:
     ap.add_argument("--coord-base", choices=["1", "0"], default="1",
                     help="Base of start/end in the report (default 1-based inclusive).")
     ap.add_argument("--output", required=True)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    lookup = {}
+    if args.sequence_map:
+        with open(args.sequence_map, encoding="utf-8", newline="") as f:
+            for row in csv.DictReader(f, delimiter="\t"):
+                key = row["gx_id"]
+                if not key or key in lookup:
+                    raise ValueError("missing or duplicate GX identifier")
+                lookup[key] = (row["sample_id"],row["contig"])
+        if not lookup:
+            raise ValueError("empty GX sequence map")
 
     actions = {a.strip().upper() for a in args.actions.split(",") if a.strip()}
-    shift = -1 if args.coord_base == "0" else 0
+    shift = 1 if args.coord_base == "0" else 0
 
     intervals = defaultdict(list)
     hist = defaultdict(int)
@@ -68,6 +80,8 @@ def main() -> int:
                 continue
             cols = line.split("\t")
             if len(cols) < 5:
+                if args.sequence_map and line.strip():
+                    raise ValueError("incomplete GX action report row")
                 continue
             try:
                 seq_id = cols[0]
@@ -75,6 +89,8 @@ def main() -> int:
                 end = int(cols[2])
                 action = cols[4].strip().upper()
             except (ValueError, IndexError):
+                if args.sequence_map:
+                    raise ValueError("invalid coordinates in GX action report")
                 continue
             n_parsed += 1
             hist[action] += 1
@@ -82,6 +98,11 @@ def main() -> int:
                 continue
 
             base, seg_start, _ = parse_seq_id(seq_id)
+            contig = args.contig
+            if args.sequence_map:
+                if base not in lookup:
+                    raise ValueError(f"GX identifier missing from sequence map: {base}")
+                base, contig = lookup[base]
             if args.collapse_haplotype:
                 for suf in ("_h1", "_h2"):
                     if base.endswith(suf):
@@ -95,14 +116,14 @@ def main() -> int:
             if end < start:
                 start, end = end, start
 
-            intervals[base].append((start, end))
+            intervals[(base,contig)].append((start, end))
             n_kept += 1
 
     n_out = 0
     with open(args.output, "w", encoding="utf-8") as o:
         o.write("sample_id\tcontig\tstart\tend\n")
-        for sample in sorted(intervals):
-            segs = sorted(intervals[sample])
+        for sample,contig in sorted(intervals):
+            segs = sorted(intervals[(sample,contig)])
             merged = [list(segs[0])]
             for s, e in segs[1:]:
                 if s <= merged[-1][1] + 1:
@@ -110,7 +131,7 @@ def main() -> int:
                 else:
                     merged.append([s, e])
             for s, e in merged:
-                o.write(f"{sample}\t{args.contig}\t{s}\t{e}\n")
+                o.write(f"{sample}\t{contig}\t{s}\t{e}\n")
                 n_out += 1
 
     print(f"[extract] parsed={n_parsed} kept={n_kept} -> {n_out} intervals", file=sys.stderr)

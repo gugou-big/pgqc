@@ -432,7 +432,7 @@ def cmd_scan(args) -> int:
     for f in (args.fasta or []):
         sources.append(("fasta", f))
 
-    out = sys.stdout if not args.out else open(args.out, "w", encoding="utf-8")
+    out = sys.stdout if not args.out else open(args.out, "w", encoding="utf-8", newline="\n")
     out.write("seq\tstart\tend\trun_len\tkmer_hits\tkmer_total\thit_frac\t"
               "sources\tseq_len" + ("\tidentity" if tier is not None else "") + "\n")
 
@@ -446,23 +446,34 @@ def cmd_scan(args) -> int:
         for kind, path in sources:
             yield from (iter_gfa_sequences(path) if kind == "gfa" else iter_fasta(path))
 
-    def results():
-        """(name, seq_len, n_valid, rows) in INPUT order, serial or from a worker pool."""
-        if threads == 1:
-            for name, seq in records():
-                seq = seq.upper()
-                if tier is not None:
-                    rows, n_valid = tier.scan(seq, not args.keep_low_complexity)
-                    yield name, len(seq), n_valid, rows
-                    continue
+    def serial_results():
+        for name, seq in records():
+            seq = seq.upper()
+            if tier is not None:
+                rows, n_valid = tier.scan(seq, not args.keep_low_complexity)
+            else:
                 rows, n_valid = scan_one(seq, db_k, db_s, k, names, args.min_hits, args.min_run,
                                          not args.keep_low_complexity)
-                yield name, len(seq), n_valid, rows
+            yield name, len(seq), n_valid, rows
+
+    def results():
+        """Return every input record once, in order."""
+        if threads == 1:
+            yield from serial_results()
             return
         import multiprocessing as mp
         ctx = mp.get_context("fork") if "fork" in mp.get_all_start_methods() else mp.get_context("spawn")
-        with ctx.Pool(threads, initializer=_worker_init, initargs=(args.db, args.min_hits, args.min_run,
-                                                                  not args.keep_low_complexity, tiered)) as pool:
+        try:
+            pool = ctx.Pool(threads, initializer=_worker_init,
+                            initargs=(args.db, args.min_hits, args.min_run,
+                                      not args.keep_low_complexity, tiered))
+        except PermissionError as exc:
+            # Some restricted clusters disallow process-shared semaphores.
+            # Only retry pool creation failures, before consuming any record.
+            print(f"[WARN] Cannot start scan workers ({exc}). Scanning serially.", file=sys.stderr)
+            yield from serial_results()
+            return
+        with pool:
             # imap (not imap_unordered) keeps the output order identical to the serial run
             for res in pool.imap(_scan_batch, _batches(records(), args.batch_bp, 256), chunksize=1):
                 yield from res
@@ -486,6 +497,13 @@ def cmd_scan(args) -> int:
 
     if out is not sys.stdout:
         out.close()
+
+    if getattr(args, "junction_out", None):
+        from pgqc.scripts.vector_junction import scan_junctions
+        if not args.gfa or tier is None or not tier.review:
+            sys.exit("[ERROR] --junction-out requires GFA and an exact short tier followed by a 50 bp tier")
+        count, missing = scan_junctions(args.gfa, args.junction_out, tier, not args.keep_low_complexity)
+        print(f"[INFO] {count} short junction candidates, {missing} links with missing sequence", file=sys.stderr)
 
     print(f"\n[SUMMARY] sequences scanned : {n_seq:,}", file=sys.stderr)
     print(f"[SUMMARY] sequences hit     : {n_hit_seq:,}", file=sys.stderr)
@@ -533,6 +551,7 @@ def main() -> int:
     s = sub.add_parser("scan", help="scan a GFA or FASTA against the database")
     s.add_argument("--db", required=True, help=".npz built by 'build'")
     s.add_argument("--gfa", default=None, help="GFA with S-line sequences")
+    s.add_argument("--junction-out", help="separate TSV for short exact matches across 0M links")
     s.add_argument("--fasta", nargs="*", default=None, help="FASTA file(s)")
     s.add_argument("--out", default=None, help="TSV output (default stdout)")
     s.add_argument("--min-hits", type=int, default=5,

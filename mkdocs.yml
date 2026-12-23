@@ -1,4 +1,4 @@
-site_name: pgqc
+site_name: PGQC
 site_description: Quality control for pangenome graphs and their companion haplotype assemblies
 site_url: https://gugou-big.github.io/pgqc/
 repo_url: https://github.com/gugou-big/pgqc
@@ -10,6 +10,7 @@ edit_uri: edit/main/docs/
 # scripts locally, and nothing here points at a CDN.
 theme:
   name: material
+  custom_dir: overrides
   language: en
   # No web font.  The default would emit a <link> to fonts.googleapis.com,
   # which (a) makes the built page reach out at view time and (b) makes the
@@ -63,8 +64,23 @@ plugins:
           name: 中文
           build: true
           site_description: 泛基因组图形及其配套单倍体组装的质量控制
+          nav_translations:
+            Home: 首页
+            Install: 安装
+            Quick start: 快速开始
+            Metadata: 元数据
+            Configuration: 配置
+            Commands: 命令
+            Output and status: 报告与状态
+            Deployment: 部署
+            Licences: 许可证
+            Performance: 性能
+
+extra_css:
+  - stylesheets/pgqc.css
 
 markdown_extensions:
+  - md_in_html
   - admonition
   - attr_list
   - def_list
@@ -100,4 +116,5 @@ nav:
 #               which lives outside docs/ and is not part of the site.
 exclude_docs: |
   design/
+  site/
   DEPLOY.md

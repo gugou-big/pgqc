@@ -38,6 +38,7 @@ pass.
 
 from __future__ import annotations
 
+import json
 import os
 import random
 from typing import Any, Dict, List, Optional, Tuple
@@ -194,14 +195,12 @@ def _step_compare_ref(md: Metadata, cfg: Dict[str, Any], outdir: str,
             detail="the script reported no comparison at all; see "
                    f"{os.path.basename(out)}"))
     elif bad:
-        kinds = sorted({r[0] for r in bad})
         examples = [f"{r[0]} {r[1]}" for r in bad[:5]]
+        examples += sorted({r[0] for r in bad} - {r[0] for r in bad[:5]})
         findings.append(_f(
             "QC1.REF.CHECK", Status.FAIL, "E_REFERENCE_PATH_MISMATCH", lang,
             observed=len(bad), threshold=0,
-            detail=f"{len(bad)} reference path(s) differ from "
-                   f"{os.path.basename(ref_fa)} ({', '.join(kinds)}), e.g. "
-                   f"{examples}"))
+            detail=f"{os.path.basename(ref_fa)} · {', '.join(examples)}"))
     else:
         n_tol = sum(1 for r in rows if r[0] == "OK_WITH_TOLERANCE")
         findings.append(_plain(
@@ -342,7 +341,31 @@ def _external_reference(cfg: Dict[str, Any], md: Metadata) -> List[str]:
     raw = cfg.get("qc1", {}).get("reference_fasta") or ""
     if isinstance(raw, (list, tuple)):
         return [str(x) for x in raw if str(x).strip()]
+    if raw and os.path.isfile(raw):
+        return [str(raw)]
     return [x for x in str(raw).split() if x.strip()]
+
+
+def _reference_stamp(refs: List[str], scaled: int) -> Dict[str, Any]:
+    """Cheap freshness check for large external assemblies and sketch parameters."""
+    inputs = []
+    for path in refs:
+        st = os.stat(path)
+        inputs.append([os.path.realpath(path), st.st_size, st.st_mtime_ns])
+    return {"inputs": inputs, "ksize": 31, "scaled": scaled}
+
+
+def _reference_cache_state(sig: str, expected: Dict[str, Any]) -> str:
+    if not os.path.isfile(sig) or os.path.getsize(sig) == 0:
+        return "missing"
+    try:
+        with open(sig + ".inputs.json", encoding="utf-8") as fh:
+            saved = json.load(fh)
+    except FileNotFoundError:
+        return "unverified"
+    except (OSError, ValueError):
+        return "stale"
+    return "current" if saved == expected else "stale"
 
 
 def _step_containment(md: Metadata, cfg: Dict[str, Any], outdir: str,
@@ -405,13 +428,26 @@ def _step_containment(md: Metadata, cfg: Dict[str, Any], outdir: str,
             observed=scaled, threshold=prep_scaled))
 
     ref_sig = os.path.join(outdir, "qc1_ref.sig")
-    if not os.path.exists(ref_sig):
+    stamp = _reference_stamp(refs, scaled)
+    state = _reference_cache_state(ref_sig, stamp)
+    # Only pre-built or legacy sketches lack a stamp. Do not silently
+    # attribute these to a new reference when an old run log exists.
+    if state == "unverified":
+        if os.path.isfile(os.path.join(logdir, "sourmash_sketch_ref.cmd.log")):
+            state = "stale"
+        else:
+            findings.append(_plain(
+                "QC1.REF.CACHE", Status.WARN,
+                "The supplied reference sketch has no record of its input files.",
+                observed=ref_sig, action="Verify its reference and sketch parameters."))
+    metrics["reference_sketch"] = {"cache": state, **stamp}
+    if state in ("missing", "stale"):
         missing = _missing(tools, "sourmash")
         if missing:
             findings.append(_plain(
                 "QC1.CONTAINMENT", Status.SKIPPED,
-                f"containment was not computed: the external reference has no "
-                f"cached sketch and {', '.join(missing)} is not on PATH",
+                f"containment was not computed: the reference sketch is "
+                f"{state} and {', '.join(missing)} is not on PATH",
                 action=f"Install {', '.join(tools[r] for r in missing)}, or "
                        f"place a pre-built sketch at {ref_sig}"))
             return None
@@ -426,7 +462,16 @@ def _step_containment(md: Metadata, cfg: Dict[str, Any], outdir: str,
                                lang, observed="sourmash sketch",
                                detail=str(exc)))
             return None
+        if stamp != _reference_stamp(refs, scaled):
+            findings.append(_f("QC1.CONTAINMENT", Status.FAIL, "E_TOOL_FAILED",
+                               lang, observed="sourmash sketch",
+                               detail="The external reference changed during sketching."))
+            return None
+        stamp_path = ref_sig + ".inputs.json"
+        with open(stamp_path + ".part", "w", encoding="utf-8") as fh:
+            json.dump(stamp, fh)
         os.replace(part, ref_sig)
+        os.replace(stamp_path + ".part", stamp_path)
 
     pass_t = float(q1.get("pass_threshold", 0.95))
     warn_t = float(q1.get("warn_threshold", 0.80))
@@ -495,8 +540,17 @@ def _step_containment(md: Metadata, cfg: Dict[str, Any], outdir: str,
 # ── step 4: what is the foreign sequence? ───────────────────────────────────
 
 
+def _profile_command(sylph: str, db: str, tag: str, threads: int,
+                     query: str, output: str, minimum: int) -> List[str]:
+    """Use identical correction settings for the database check and real data."""
+    cmd = [sylph, "profile", db, "-t", str(threads)]
+    if tag == "euk":
+        cmd.extend(["--min-count-correct", str(minimum)])
+    return cmd + ["-o", output, "-r", query]
+
+
 def _sylph_smoke(sylph: str, db: str, tag: str, outdir: str, logdir: str,
-                 threads: int) -> Optional[str]:
+                 threads: int, minimum: int = 1) -> Optional[str]:
     """Prove sylph can use this database before profiling every sample.
 
     Without it a wrong option, an unreadable database or a sylph/database version
@@ -510,8 +564,8 @@ def _sylph_smoke(sylph: str, db: str, tag: str, outdir: str, logdir: str,
                                       for _ in range(50_000)) + "\n")
     out_tsv = os.path.join(outdir, f".smoke.{tag}.tsv")
     try:
-        res = runner.run([sylph, "profile", db, "-t", str(threads),
-                          "-r", smoke_fa, "-o", out_tsv],
+        res = runner.run(_profile_command(sylph, db, tag, threads, smoke_fa,
+                                          out_tsv, minimum),
                          logdir=logdir, label=f"sylph_smoke_{tag}",
                          inputs=[db, smoke_fa], outputs=[out_tsv], check=False)
     except runner.ToolError as exc:
@@ -583,9 +637,12 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
         return
 
     # One smoke test per database, before any sample is re-extracted.
+    minimum = q1.get("sylph_min_count_correct", 1)
+    if type(minimum) is not int or minimum < 1:
+        raise ValueError("qc1.sylph_min_count_correct must be a positive integer")
     usable: List[Tuple[str, str, str]] = []
     for tag, db, tax in dbs:
-        err = _sylph_smoke(tools["sylph"], db, tag, outdir, logdir, threads)
+        err = _sylph_smoke(tools["sylph"], db, tag, outdir, logdir, threads, minimum)
         if err:
             findings.append(_f(
                 "QC1.SPECIES.DB", Status.FAIL, "E_DB_MISSING", lang,
@@ -606,6 +663,7 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
     ref_lower = md.reference_name.lower() if md.reference_name else ""
     keep_fa = bool(cfg.get("resources", {}).get("keep_intermediate", False))
     profiled: List[str] = []
+    profiles: List[str] = []
     created: List[str] = []
 
     for stem in flagged:
@@ -640,8 +698,7 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
             out_tsv = os.path.join(gather, f"{stem}.{tag}.sylph.tsv")
             try:
                 res = runner.run(
-                    [tools["sylph"], "profile", db, "-t", str(threads),
-                     "-o", out_tsv, "-r", fa],
+                    _profile_command(tools["sylph"], db, tag, threads, fa, out_tsv, minimum),
                     logdir=logdir, label=f"sylph_profile_{stem}_{tag}",
                     inputs=[db, fa], outputs=[out_tsv], check=False)
             except runner.ToolError as exc:
@@ -662,6 +719,7 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
                     detail=f"sylph wrote no output for {stem} against {tag}"))
             else:
                 ok_any = True
+                profiles.append(out_tsv)
         if ok_any:
             profiled.append(stem)
 
@@ -672,6 +730,8 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
 
     metrics["flagged_samples"] = flagged
     metrics["profiled_samples"] = profiled
+    metrics["sylph_correction"] = {tag: minimum if tag == "euk" else "tool default"
+                                   for tag, _, _ in usable}
     if not profiled:
         return
 
@@ -680,7 +740,12 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
         fh.write("\n".join(profiled) + "\n")
 
     out = os.path.join(outdir, "qc1_species.tsv")
-    args = ["--profile-dir", gather, "--samples", samples_file,
+    # Restrict ranking to successful calls in this run. Old results for a
+    # disabled or failed database may still be present in gather/.
+    manifest = os.path.join(outdir, "current_profiles.txt")
+    with open(manifest, "w", encoding="utf-8", newline="\n") as fh:
+        fh.writelines(os.path.basename(p) + "\n" for p in profiles)
+    args = ["--profile-dir", gather, "--profile-list", manifest, "--samples", samples_file,
             "--min-ani", str(float(q1.get("min_ani", 90.0))),
             "--ani-tiebreak", str(float(q1.get("ani_tiebreak_pp", 1.0))),
             "--exclude-domain", str(q1.get("exclude_domain", "Archaea")),
@@ -708,7 +773,8 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
 
     try:
         S.run_script("qc1_sylph_assign", args, logdir, "qc1_sylph_assign",
-                     inputs=[samples_file], outputs=[out], check=True)
+                     inputs=[samples_file, manifest, *profiles,
+                             *(t for _, _, t in usable if t)], outputs=[out], check=True)
     except runner.ToolError as exc:
         findings.append(_f("QC1.SPECIES", Status.FAIL, "E_TOOL_FAILED", lang,
                            observed="qc1_sylph_assign", detail=str(exc)))
@@ -738,16 +804,12 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
         if not a["top_genus"] or a["source"] in ("none", "unassigned"):
             findings.append(_f("QC1.SPECIES", Status.NA, "NA_GENUS_NOT_IN_DB",
                                lang, sample=stem, observed=a["source"],
-                               detail=f"{stem}: no genus could be assigned "
-                                      f"(source '{a['source']}'"
-                                      + (f", {a['note']}" if a["note"] else "")
-                                      + "); the databases may not contain this "
-                                        "taxon"))
+                               detail=a["note"] or None))
             continue
         findings.append(_plain(
             "QC1.SPECIES", Status.PASS,
             f"{stem}: foreign sequence identified as genus "
-            f"{a['top_genus']} (abundance {a['genus_abund']}, "
+            f"{a['top_genus']} (within-database abundance {a['genus_abund']}%, "
             f"species {a['top_species'] or 'n/a'} for reference)",
             observed=a["top_genus"], threshold=md.species_name or None))
 
@@ -759,11 +821,8 @@ def _step_sylph(md: Metadata, cfg: Dict[str, Any], outdir: str, outdir_root: str
             f"raw_top_species", observed=n_placeholder,
             action="Use --keep-uncultured semantics (qc1.keep_uncultured) to "
                    "rank them"))
-    findings.append(_plain(
-        "QC1.SPECIES.NOTE", Status.NA,
-        "the identified genus is the FOREIGN taxon, not the declared one: "
-        "qc1_sylph_assign removes the target's own hits before ranking, so "
-        "this is an identification rather than an identity check",
+    findings.append(_f(
+        "QC1.SPECIES.NOTE", Status.NA, "NA_FOREIGN_RANKING", lang,
         observed=md.species_name or None))
 
 

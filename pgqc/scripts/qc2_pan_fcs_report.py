@@ -23,12 +23,10 @@ v2.2 changes
 import argparse
 import csv
 import gzip
-import hashlib
-import pickle
 import sys
 import time
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, TextIO, Tuple
@@ -72,6 +70,8 @@ MIN_RANK_MAP = {
     'cross_phylum': TaxonomicRank.CROSS_PHYLUM,
     'cross_class': TaxonomicRank.CROSS_CLASS,
     'cross_order': TaxonomicRank.CROSS_ORDER,
+    'within_order': TaxonomicRank.WITHIN_ORDER,
+    'within_family': TaxonomicRank.WITHIN_FAMILY,
 }
 
 # Walked far -> near. The first level where both lineages have a node and the
@@ -130,34 +130,12 @@ class NCBITaxonomy:
 
     # -- loading -------------------------------------------------------------
 
-    def _get_taxonomy_hash(self) -> str:
-        nodes_file = self.taxonomy_dir / "nodes.dmp"
-        if not nodes_file.exists():
-            return ""
-        st = nodes_file.stat()
-        return hashlib.md5(f"{st.st_mtime}_{st.st_size}".encode()).hexdigest()
-
     def _load_taxonomy(self):
         print("Loading NCBI Taxonomy database...", file=sys.stderr)
         start = time.time()
 
-        cache_file = self.taxonomy_dir / "taxonomy.cache.pkl"
-        current_hash = self._get_taxonomy_hash()
-
-        if cache_file.exists():
-            try:
-                with open(cache_file, 'rb') as fh:
-                    cached = pickle.load(fh)
-                if cached.get('hash') == current_hash:
-                    self.nodes = cached['nodes']
-                    self.names = cached['names']
-                    self.divisions = cached['divisions']
-                    print(f"Loaded from cache in {time.time() - start:.1f}s", file=sys.stderr)
-                    return
-                print("Taxonomy cache outdated, parsing source...", file=sys.stderr)
-            except Exception as exc:
-                print(f"Taxonomy cache unreadable ({exc}), parsing source...", file=sys.stderr)
-
+        # The taxdump is shared input. Parse the current source, keep all
+        # lookup caches in memory and leave the database directory untouched.
         div_file = self.taxonomy_dir / "division.dmp"
         if div_file.exists():
             with open(div_file) as fh:
@@ -195,13 +173,6 @@ class NCBITaxonomy:
                 if taxid in self.nodes:
                     self.nodes[taxid].name = parts[1]
 
-        try:
-            with open(cache_file, 'wb') as fh:
-                pickle.dump({'hash': current_hash, 'nodes': self.nodes,
-                             'names': self.names, 'divisions': self.divisions}, fh)
-        except Exception as exc:
-            print(f"Warning: could not write taxonomy cache: {exc}", file=sys.stderr)
-
         print(f"Loaded {len(self.nodes):,} taxa in {time.time() - start:.1f}s", file=sys.stderr)
 
     # -- lookups -------------------------------------------------------------
@@ -232,14 +203,15 @@ class NCBITaxonomy:
         if m is None:
             m = {}
             for node in self.get_lineage(taxid):
-                if node.rank and node.rank not in m:
-                    m[node.rank] = node.taxid
+                rank = 'superkingdom' if node.rank == 'domain' else node.rank
+                if rank:
+                    m.setdefault(rank, node.taxid)
             self._rank_map_cache[taxid] = m
         return m
 
     def get_superkingdom(self, taxid: int) -> Optional[str]:
         for node in self.get_lineage(taxid):
-            if node.rank == 'superkingdom':
+            if node.rank in ('domain', 'superkingdom'):
                 return node.name
         return None
 
@@ -336,6 +308,8 @@ class ThresholdSet:
     # (median ~50 kb), so a FRACTION of it caps the reachable value at event_length / block_length: a 5 kb event could
     # never reach 0.2 in most probes.  An absolute length does not depend on the block size.
     min_variant_overlap_bp: int = 0
+    # A partial table must not lower the report gate of unrelated ranks.
+    report_coverage: Optional[float] = None
 
     def __str__(self):
         return (f"{self.name}: len>={self.min_length}, id>={self.min_identity:.2%}, "
@@ -373,53 +347,59 @@ THRESHOLDS = {
     ),
 }
 
-def load_thresholds(path: str) -> None:
-    """Override THRESHOLDS from a calibration table.
+# Closer ranks are opt-in and exploratory. Use the closest available
+# screening gates until the user supplies a measured row for that rank.
+for _near in (TaxonomicRank.WITHIN_ORDER, TaxonomicRank.WITHIN_FAMILY):
+    THRESHOLDS[_near] = replace(THRESHOLDS[TaxonomicRank.CROSS_ORDER],
+                                name=_near.value + " (exploratory)")
 
-    The table is produced by benchmark/qc2_calibrate_thresholds.py, which picks
-    (min_coverage, min_score) per rank at a fixed FPR budget and derives
-    min_length from the true-positive length distribution.  Identity and
-    clustering parameters are kept from the built-in defaults because the
-    report-derived segments do not carry identity.
+REPORTABLE_RANKS = list(MIN_RANK_MAP.values())
+
+
+def read_thresholds(path: str) -> Dict[TaxonomicRank, ThresholdSet]:
+    """Parse a TSV without mutating any gates, including during preflight.
+
+    min_coverage is the report taxon fraction. Legacy tables used it for
+    the hit/probe fraction too. An explicit min_hit_coverage separates them.
     """
-    import csv as _csv
-
-    loaded, skipped = 0, []
-    with open(path, encoding='utf-8') as fh:
-        for row in _csv.DictReader(fh, delimiter='\t'):
-            rank = MIN_RANK_MAP.get(row.get('rank', ''))
-            if rank is None:
-                skipped.append(row.get('rank', '?'))
-                continue
+    updated = {}
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh, delimiter="\t")
+        fields = reader.fieldnames or []
+        if len(set(fields)) != len(fields) or not {"rank", "min_length", "min_coverage"}.issubset(fields):
+            raise ValueError("Threshold TSV needs unique columns including rank, min_length and min_coverage")
+        for row in reader:
+            if None in row or any(v is None for v in row.values()):
+                raise ValueError(f"Wrong number of threshold fields on line {reader.line_num}")
+            rank = MIN_RANK_MAP.get(row.get("rank"))
+            if rank is None or rank in updated:
+                raise ValueError(f"Unknown or duplicate threshold rank on line {reader.line_num}")
             base = THRESHOLDS[rank]
-            THRESHOLDS[rank] = ThresholdSet(
-                name=base.name,
-                min_length=int(row['min_length']),
-                min_identity=base.min_identity,
-                min_cluster_size=base.min_cluster_size,
-                max_cluster_gap=base.max_cluster_gap,
-                min_coverage=float(row['min_coverage']),
-                min_variant_overlap=float(row['min_variant_overlap']),
-                min_variant_overlap_bp=int(float(row.get('min_variant_overlap_bp') or base.min_variant_overlap_bp)),
-                min_score=int(row.get('min_score') or 0),
-            )
-            loaded += 1
-    if skipped:
-        print(f"  WARN: thresholds for unsupported ranks ignored: {skipped}",
-              file=sys.stderr)
-    print(f"  thresholds loaded from {path} ({loaded} ranks)", file=sys.stderr)
-    for rank in REPORTABLE_RANKS:
-        if rank in THRESHOLDS:
-            print(f"    {THRESHOLDS[rank]}", file=sys.stderr)
+            try:
+                length = int(row["min_length"])
+                coverage = float(row["min_coverage"])
+                hit_coverage = float(row.get("min_hit_coverage") or coverage)
+                score = int(row.get("min_score") or 0)
+                fraction = float(row.get("min_variant_overlap") or 0)
+                bp = int(row.get("min_variant_overlap_bp") or base.min_variant_overlap_bp)
+            except (ValueError, TypeError, KeyError) as exc:
+                raise ValueError(f"Invalid threshold on line {reader.line_num}: {exc}") from exc
+            if (length < 1 or score < 0 or bp < 0 or not 0 <= coverage <= 1
+                    or not 0 <= hit_coverage <= 1 or not 0 <= fraction <= 1):
+                raise ValueError(f"Threshold outside its range on line {reader.line_num}")
+            updated[rank] = replace(base, min_length=length, report_coverage=coverage,
+                                    min_coverage=hit_coverage, min_score=score,
+                                    min_variant_overlap=fraction, min_variant_overlap_bp=bp)
+    if not updated:
+        raise ValueError(f"No usable thresholds in {path}")
+    return updated
 
 
-REPORTABLE_RANKS = [
-    TaxonomicRank.CROSS_DOMAIN,
-    TaxonomicRank.CROSS_KINGDOM,
-    TaxonomicRank.CROSS_PHYLUM,
-    TaxonomicRank.CROSS_CLASS,
-    TaxonomicRank.CROSS_ORDER,
-]
+def load_thresholds(path: str) -> None:
+    """Apply a validated partial TSV atomically. Unlisted ranks keep all defaults."""
+    updated = read_thresholds(path)
+    THRESHOLDS.update(updated)
+    print(f"  thresholds loaded from {path} ({len(updated)} ranks)", file=sys.stderr)
 
 
 # ----------------------------------------------------------------------------
@@ -823,6 +803,9 @@ def load_metadata(metadata_path: str) -> Dict[str, ProbeMetadata]:
             if i % 100000 == 0:
                 print(f"  Loaded {i:,} probes...", file=sys.stderr)
             pid = row["probe_id"]
+            if not pid or pid in metadata:
+                raise ValueError(f"Empty or duplicate probe ID {pid!r} on metadata row {i}. "
+                                 "Regenerate probes and GX evidence with one ID per origin.")
             metadata[pid] = ProbeMetadata(
                 probe_id=pid,
                 probe_type=row["probe_type"],
@@ -836,7 +819,9 @@ def load_metadata(metadata_path: str) -> Dict[str, ProbeMetadata]:
                 variant_count=int(row["variant_count"]),
                 variant_list=row["variant_list"],
                 sequence_length=int(row["sequence_length"]),
-                variant_region_start=int(row["variant_region_start"]),
+                # The writer stores a zero-based half-open span. GX uses
+                # one-based inclusive positions. alt_spans already use GX units.
+                variant_region_start=int(row["variant_region_start"]) + 1,
                 variant_region_end=int(row["variant_region_end"]),
                 alt_spans=parse_alt_spans(row.get("alt_spans")),
                 alt_refpos=parse_alt_refpos(row.get("alt_spans")),
@@ -877,7 +862,7 @@ def _is_separator(tok: str) -> bool:
 def parse_gx_seq_id(seq_id: str) -> Tuple[str, Optional[int], Optional[int], Optional[str]]:
     """'PGGX001|type=haplotype|chrom=chr10~~4227..7317'
        -> ('PGGX001', 4227, 7317, 'chr10')"""
-    probe_id = seq_id.split("|", 1)[0].strip()
+    probe_id = seq_id.split("~~", 1)[0].split("|", 1)[0].strip()
     seg_start: Optional[int] = None
     seg_end: Optional[int] = None
     chrom: Optional[str] = None
@@ -938,25 +923,6 @@ class GXSegmentHit:
         return min(1.0, self.cvg_by_tax / self.seg_len)
 
 
-@dataclass
-class GXSegmentHit:
-    probe_id: str
-    seg_start: Optional[int]
-    seg_end: Optional[int]
-    chrom: Optional[str]
-    taxid: int
-    tax_name: str
-    div: str
-    cvg_by_div: Optional[int]
-    cvg_by_tax: Optional[int]
-    score: Optional[int]
-    cvg_by_all: int
-    seg_len: int
-
-    @property
-    def has_coords(self) -> bool:
-        return self.seg_start is not None and self.seg_end is not None
-
 def load_hits(
         hits_path: str,
         target_taxid: int,
@@ -977,6 +943,7 @@ def load_hits(
 
     report_index = GXReportIndex(report_records) if report_records else None
 
+    dropped = set()
     with open_text_input(hits_path) as fh:
         for i, line in enumerate(fh, 1):
             if i % 500000 == 0:
@@ -1005,6 +972,8 @@ def load_hits(
                 continue
 
             stats.non_target_hits += 1
+            if probe_id in dropped:
+                continue
 
             meta = metadata.get(probe_id)
             if meta is None:
@@ -1028,6 +997,13 @@ def load_hits(
             except ValueError:
                 continue
 
+            # Release over-limit probes as soon as the (limit + 1)th
+            # parseable non-target alignment arrives. GX files can be tens
+            # of GB and delaying this guard until EOF can exhaust memory.
+            if len(hits_by_probe[probe_id]) >= max_accessions_per_probe * 4:
+                del hits_by_probe[probe_id]
+                dropped.add(probe_id)
+                continue
             if report_index:
                 score, div, _cvd, _cvt = report_index.lookup(probe_id, q_pos1, taxid)
                 hit.fcs_score = score
@@ -1035,11 +1011,7 @@ def load_hits(
 
             hits_by_probe[probe_id].append(hit)
 
-    over_limit = 0
-    for probe_id, hits in list(hits_by_probe.items()):
-        if len(hits) > max_accessions_per_probe * 4:
-            over_limit += 1
-            del hits_by_probe[probe_id]
+    over_limit = len(dropped)
     if over_limit:
         print(f"Dropped {over_limit:,} probes with >{max_accessions_per_probe * 4} raw hits",
               file=sys.stderr)
@@ -1402,6 +1374,10 @@ def filter_hits_by_rank(
             stats.filtered_short[rank] += 1
             continue
 
+        if threshold.min_score and (hit.fcs_score or 0) < threshold.min_score:
+            stats.filtered_low_score[rank] += 1
+            continue
+
         if hit.identity < threshold.min_identity:
             stats.filtered_low_identity[rank] += 1
             continue
@@ -1649,7 +1625,8 @@ def segments_from_report(
                    if rec.cvg_by_tax is not None and rec.seg_len else None)
         # Report segments carry no identity, so cvg_by_tax/seg_len is the
         # only confidence signal and must be strong (>= report_min_coverage).
-        cov_gate = threshold.min_coverage if args.thresholds else args.report_min_coverage
+        cov_gate = (threshold.report_coverage if threshold.report_coverage is not None
+                    else args.report_min_coverage)
         if tax_cov is None or tax_cov < cov_gate:
             stats.filtered_low_coverage[rank] += 1
             continue
@@ -2324,9 +2301,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--taxonomy-dir", required=True,
                    help="Directory with nodes.dmp / names.dmp / division.dmp")
     p.add_argument("--min-rank", default="cross_kingdom",
-                   choices=["cross_domain", "cross_kingdom", "cross_phylum",
-                            "cross_class", "cross_order"],
-                   help="Most distant rank allowed in the report. Human pangenome: "
+                   choices=list(MIN_RANK_MAP),
+                   help="Closest rank allowed in the report. Human pangenome: "
                         "'cross_kingdom' keeps fungi/bacteria/viruses and drops "
                         "primate/mammal conservation noise; 'cross_domain' keeps "
                         "bacteria/viruses only.")
@@ -2334,9 +2310,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Max gap (bp) when merging probe segments into genome "
                         "intervals. Keep >= the --block-gap used for probe building.")
     p.add_argument("--thresholds", default="",
-                   help="calibrated per-rank thresholds TSV "
-                        "(benchmark/qc2_calibrate_thresholds.py output); "
-                        "replaces min_length/min_coverage/min_score per rank")
+                   help="per-rank TSV. min_coverage sets the report fraction and also "
+                        "the hit fraction unless min_hit_coverage is provided")
+    p.add_argument("--min-variant-overlap-bp", type=int, default=None,
+                   help="Minimum variant overlap for all ranks (per-rank TSV takes precedence)")
     p.add_argument("--report-min-coverage", type=float, default=0.5,
                    help="Minimum cvg_by_tax/seg_len for report-derived segments. "
                         "Report segments carry no identity, so this strong coverage "
@@ -2376,9 +2353,19 @@ def validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser):
 def main():
     parser = build_parser()
     args = parser.parse_args()
-    if args.thresholds:
-        load_thresholds(args.thresholds)
     validate_args(args, parser)
+    if args.min_variant_overlap_bp is not None:
+        if args.min_variant_overlap_bp < 0:
+            parser.error("--min-variant-overlap-bp must be >= 0")
+        for rank, base in THRESHOLDS.items():
+            THRESHOLDS[rank] = replace(base, min_variant_overlap_bp=args.min_variant_overlap_bp)
+    if not 0 <= args.report_min_coverage <= 1:
+        parser.error("--report-min-coverage must lie in [0, 1]")
+    if args.thresholds:
+        try:
+            load_thresholds(args.thresholds)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
 
     global PROBE_COORD_OFFSET
     PROBE_COORD_OFFSET = 0 if args.probe_start_is_zero_based else -1

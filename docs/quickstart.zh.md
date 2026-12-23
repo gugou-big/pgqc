@@ -1,50 +1,48 @@
 # 快速开始
 
-两条路：一份能演示每一步的小型生成数据集，或者你自己的图。
+## 用示例验收安装
 
-## 用示例数据集
+请先安装 PGQC 的完整依赖，按[部署指南](deployment.zh.md)准备工具和数据库。小示例也要调用真实的 FCS-GX，请预留加载数据库所需的内存和时间。
 
-示例由**真实参考区间**切出，设计上就是要在真实工具与真实数据库配齐的情况下运行——全部跳过的那次运行什么都教不了。先把工具和数据库配好（见[部署](deployment.zh.md)）。
-
-```bash
-python3 data/example/make_example.py \
-    --outdir    /tmp/pgqc_example \
-    --reference /path/to/chm13_v2.0.fa \
-    --region    chr1:1000000-1100000 \
-    --data-dir  /path/to/data \
-    --variant   clean
-```
-
-`--region` 是 1-based、**end 排他**，与 `samtools faidx chr1:1000000-1100000` 完全一致。生成器会写出一个小变异图（两个气泡：一个 SNP、一个 30 bp 插入）、参考与样本 FASTA、元信息文件、一份指向真实数据库的配置，以及 *Homo sapiens* 的真实 NCBI 谱系子集。
-
-然后：
+在 Bash 中把下列路径换成本机路径。软件包内置示例所用的两段序列。数据目录只需提供配置中列出的外部数据库。代码目录含带版本号的 `vg`，FCS-GX 的 `dist` 目录含 `gx` 和 `run_gx`。
 
 ```bash
-META=/tmp/pgqc_example/metadata.yaml
-CFG=/tmp/pgqc_example/config.yaml
-OUT=/tmp/pgqc_example/out
-
-pgqc validate --metadata $META --config $CFG --outdir $OUT
-pgqc run      --metadata $META --config $CFG --outdir $OUT
+DATA=/path/to/data
+CODE=/path/to/code
+GX_DIST=/path/to/fcs-gx/dist
+example_args=(--bundled --data-dir "$DATA" --code-dir "$CODE" --gx-dist "$GX_DIST")
+EX="$PWD/example_clean"
+pgqc-example "${example_args[@]}" --variant clean --outdir "$EX"
+common=(--metadata "$EX/metadata.yaml" --config "$EX/config.yaml" --outdir "$EX/out" --threads 4)
+pgqc validate "${common[@]}"
+pgqc run "${common[@]}"
+pgqc-check-example --variant clean --require-preflight --outdir "$EX/out"
 ```
 
-`validate` 只需几秒，应当在跑别的之前先通过。
+干净对照的命令应全部返回 0。运行结束后打开 `$EX/out/report.html`。生成器以 1 为起点，不包含右端点。示例的 100 kb 区间等价于 `samtools faidx REF chr1:1000000-1099999`。
 
-跑完打开 `$OUT/report.html`。
+### 验收带缺陷的示例
 
-### 看看「有问题」长什么样
+请用独立的输出目录。参考 FASTA 被刻意缩短，预检应返回 1。完整质控应检出植入的问题并返回 2。最后的验收命令应返回 0，并向标准输出写入 JSON 核对结果。
 
 ```bash
-python3 data/example/make_example.py \
-    --outdir /tmp/pgqc_example_defective \
-    --reference /path/to/chm13_v2.0.fa \
-    --region chr1:1000000-1100000 \
-    --variant defective
+EX="$PWD/example_defective"
+pgqc-example "${example_args[@]}" --variant defective --outdir "$EX"
+common=(--metadata "$EX/metadata.yaml" --config "$EX/config.yaml" --outdir "$EX/out" --threads 4)
+v=0
+pgqc validate "${common[@]}" || v=$?
+test "$v" = 1 || exit 1
+r=0
+pgqc run "${common[@]}" || r=$?
+test "$r" = 2 || exit 1
+pgqc-check-example --variant defective --require-preflight --outdir "$EX/out"
 ```
 
-这个变体植入六个缺陷，每个只落在一处，并记在 `PLANTED.tsv` 里。请拿报告对照这个文件，而不是凭预期判断：它记录的是生成器做了什么，不是 pgqc 对此说了什么。
+请把 `PLANTED.tsv` 与报告对照。六处局部缺陷和一个 35 kb 外源插入共验证八项检测。35 kb 插入可触发包含度异常和 QC2 跨门命中。Sylph 在这个长度可能无法定属。
 
-`data/example/README.md` 在这份数据集上逐步讲清每个命令的输入、参数与输出。
+如需验证定属，请另备完整参考和外源面板，将上面生成命令中的 `--bundled` 换为 `--reference "$DATA/chm13_v2.0.fa" --region chr1:1000000-4000000 --foreign "$DATA/contam_multi_species_chroms.fa" --foreign-length 1000000`。使用新目录并在验收时增加 `--require-genus Escherichia`。
+
+示例用未修改的线性切片作为包含度对照。正式评估请提供目标物种的独立外部参考。
 
 ## 用你自己的图
 
@@ -108,16 +106,16 @@ pgqc run --metadata pgqc-metadata.yaml --config pgqc-config.yaml --outdir out --
 
 ### 4. 重跑
 
-`--resume` 默认开启：参数未变的已完成模块会跳过。改了参数，该模块及其下游全部失效。`--force` 全部重算。
+`--resume` 默认开启。缓存核对参数、输入文件大小与修改时间，并检查必要输出是否还在。重新执行 `prepare` 会使下游缓存失效。原地替换工具、数据库或保留时间戳的输入时，请使用 `--force`。部分运行只汇总本次执行和复用的步骤。单独执行 `report` 时读取目录中已有的模块文件。
 
 ## 退出码
 
 | 码 | 含义 |
 | :--- | :--- |
-| 0 | 全部 `PASS`（或 `NA`） |
-| 1 | 至少一个 `WARN`，无 `FAIL` |
-| 2 | 至少一个 `FAIL` |
-| 3 | 运行本身出错（输入缺失、工具崩溃） |
-| 4 | 全部检查 `SKIPPED` / `NA` |
+| 0 | 至少一项 `PASS`，其余为 `PASS` 或 `NA` |
+| 1 | 有 `WARN`，无 `FAIL` |
+| 2 | 有 `FAIL`，含模块内记录的工具故障或崩溃 |
+| 3 | 启动失败，例如元信息无法解析或配置错误 |
+| 4 | 无警告或失败，但有 `SKIPPED`、全为 `NA` 或无结果 |
 
-某个 QC 模块 `FAIL` 后，其后的模块不再执行，但报告仍会写——不完整的运行就该看起来不完整。
+默认情况下，单项质控 `FAIL` 后继续执行独立模块。需要在首个质控失败后停止时加 `--stop-on-fail`。运行出错时请先检查 `logs/`。

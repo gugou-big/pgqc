@@ -274,10 +274,7 @@ def _step_length_ratio(graph_fa: str, asm_fa: str, cfg: Dict[str, Any],
         findings.append(_f(
             "QC3.LENGTH", Status.WARN, "W_LENGTH_RATIO_DIPLOID_SUSPECT", lang,
             sample=sample, hap=hap, observed=round(ratio, 6), threshold=suspect,
-            detail=f"{sample}#{hap}: the assembly is {ratio:.3f}x the graph "
-                   f"haplotype, over the {suspect} line at which a merged "
-                   f"diploid becomes plausible; the comparison ran, but read "
-                   f"the intervals with that in mind"))
+            detail=f"{sample}#{hap}"))
 
     findings.append(_plain(
         "QC3.LENGTH", Status.PASS,

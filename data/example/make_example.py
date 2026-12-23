@@ -11,19 +11,19 @@ What it is
 ----------
 A slice of a real reference assembly (by default a 100 kb window of CHM13
 chr1), turned into a small variation graph with two bubbles: one SNP and one
-short insertion.  The reference path and three sample paths walk it.  Because
+short insertion.  The reference path and four sample paths walk it.  Because
 the sequence is genuinely human, QC1's containment against an external human
 assembly behaves as it does on real data instead of collapsing to zero.
 
 Two variants:
 
 ``clean``
-    Every check that runs should pass, so a normal result can be recognised.
+    No defects are planted. Some checks, such as naming a foreign species,
+    need a positive screen and may be inapplicable.
 
 ``defective``
-    Eight defects, each planted in exactly one place so that a reported problem
-    is attributable.  One per QC point, so a full run shows every module doing
-    something:
+    Six local defects plus a foreign insert with --bundled or a donor panel.
+    The same insert exercises both QC1 and QC2.
 
     ============================  ==========================================
     planted                       check it is meant to trigger
@@ -33,9 +33,9 @@ Two variants:
     a self-loop                   ``stats`` self-loop fraction (WARN)
     reference FASTA 10% shorter   ``validate`` reference length (WARN)
     one sample path of 150 bp     ``qc5`` short sequence (FAIL)
-    a sample whose size is 150 bp ``qc4`` genome size (FAIL)
+    a sample of about 75% length  ``qc4`` genome size (FAIL)
     ``HG1_h1.fa`` = both alleles  ``qc3`` length ratio (WARN)
-    20 kb of *E. coli* in HG2#2   ``qc1`` containment (FAIL) + ``qc2`` (FAIL)
+    35 kb of *E. coli* in HG2#2   ``qc1`` containment (FAIL) + ``qc2`` (FAIL)
     ============================  ==========================================
 
     The foreign insert is drawn from a real *E. coli* region rather than
@@ -46,9 +46,9 @@ Two variants:
     is a real part of the submitted assembly rather than something bolted onto
     a FASTA afterwards.
 
-    QC1 needs ``--foreign`` (a FASTA of the contaminant species) to plant it;
-    without it the other six defects are still planted and ``PLANTED.tsv`` says
-    that this one was not.
+    A custom reference can use a donor FASTA supplied via ``--foreign``.
+    When no panel is available the partial example records the missing
+    insert in ``PLANTED.tsv``.
 
 The GFA this writes is one ``vg`` and ``odgi`` both accept: segment ids are
 integers (odgi parses them with ``stol``) and every walk step carries an
@@ -61,12 +61,12 @@ Usage
 ::
 
     python3 make_example.py --outdir /tmp/pgqc_example \\
-        --reference /disk/gulin/guoxin/data/chm13_v2.0.fa \\
+        --reference /srv/pgqc/data/chm13_v2.0.fa \\
         --region chr1:1000000-1100000 --variant clean
 
     python3 make_example.py --outdir /tmp/pgqc_example \\
-        --reference /disk/gulin/guoxin/data/chm13_v2.0.fa \\
-        --foreign   /disk/gulin/guoxin/data/contam_multi_species_chroms.fa \\
+        --reference /srv/pgqc/data/chm13_v2.0.fa \\
+        --foreign   /srv/pgqc/data/contam_multi_species_chroms.fa \\
         --region chr1:1000000-1100000 --variant defective
 
 Then run pgqc against it -- see ``README.md`` next to this file for the
@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import json
 import os
 import sys
 
@@ -92,11 +93,9 @@ SNP_AT = 0.45                # fraction of the locus
 INS_AFTER = 0.75             # fraction of the locus
 INS_LEN = 30                 # bp inserted on the alternate allele
 
-#: Length of the foreign insert planted for QC1 and QC2 in the defective
-#: variant.  Long enough for a 31-mer sketch to see it and for FCS-GX to align
-#: it: at qc1.scaled=200 a 20 kb insert contributes ~100 hashes on its own,
-#: while a few hundred bp would be invisible to both.
-FOREIGN_LEN = 20_000
+#: On the 100 kb locus a 35 kb insert supplies ~26% non-host sequence,
+#: clear of the default 20% boundary even with sketch sampling noise.
+FOREIGN_LEN = 35_000
 
 #: Minimum k-mer complexity for the planted foreign sequence, as the number of
 #: DISTINCT 31-mers divided by the number of positions.  A sequence of real
@@ -199,9 +198,8 @@ class Rng:
 def parse_region(region: str) -> tuple[str, int, int]:
     """``chr1:1000000-1100000`` -> ``("chr1", 1000000, 1100000)``, end exclusive.
 
-    1-based start, end exclusive, i.e. exactly what ``samtools faidx
-    chr1:1000000-1100000`` returns, so a user who copies a region out of a
-    ``.fai``-based command gets the same sequence this generator slices.
+    1-based start, end exclusive. The equivalent inclusive faidx region
+    is ``chr1:1000000-1099999``.
     """
     try:
         contig, span = region.split(":")
@@ -245,10 +243,12 @@ def read_region(path: str, contig: str, start: int, end: int) -> str:
             pos = line_end
             if line_end < start or line_start > last:
                 continue
-            # [start, end) in 1-based coordinates, matching samtools faidx.
+            # [start, end) in 1-based coordinates.
             lo = max(start, line_start) - line_start
             hi = min(last, line_end) - line_start + 1
             seq_parts.append(s[lo:hi])
+            if line_end >= last:
+                break
 
     if not seq_parts:
         raise SystemExit(
@@ -277,13 +277,13 @@ def kmer_complexity(seq: str, k: int = KMER) -> float:
     that have nothing to do with the QC being demonstrated, so a window is
     rejected below :data:`MIN_KMER_COMPLEXITY`.
     """
-    if len(seq) <= k:
+    if len(seq) < k:
         return 0.0
     kmers = {seq[i:i + k] for i in range(len(seq) - k + 1)}
     return len(kmers) / (len(seq) - k + 1)
 
 
-def read_fasta(path: str):
+def read_fasta(path: str, prefix: str = ""):
     """Yield ``(name, sequence)`` from a FASTA, plain or gzipped."""
     opener = gzip.open if path.endswith(".gz") else open
     name, parts = None, []
@@ -292,7 +292,10 @@ def read_fasta(path: str):
             if line.startswith(">"):
                 if name is not None:
                     yield name, "".join(parts)
-                name, parts = line[1:].strip().split()[0], []
+                record = line[1:].strip().split()[0]
+                name, parts = (record if record.startswith(prefix) else None), []
+                continue
+            if name is None:
                 continue
             s = line.strip().upper()
             if s:
@@ -314,18 +317,15 @@ def pick_foreign(path: str, want: int, species: str = "Escherichia_coli"
     rather than planting a sequence that would silently defeat both checks.
     """
     best = None
-    for name, seq in read_fasta(path):
-        if species and not name.startswith(species):
-            continue
-        if len(seq) < want:
-            continue
-        seq = seq.replace("N", "")
+    for name, seq in read_fasta(path, species):
         if len(seq) < want:
             continue
         # Five evenly spaced candidate windows; the most complex one wins.
         step = max(1, (len(seq) - want) // 4)
         for off in range(0, len(seq) - want + 1, step):
             win = seq[off:off + want]
+            if set(win) - set("ACGT"):
+                continue
             c = kmer_complexity(win)
             if best is None or c > best[2]:
                 best = (f"{name}:{off + 1}-{off + want}", win, c)
@@ -333,8 +333,8 @@ def pick_foreign(path: str, want: int, species: str = "Escherichia_coli"
             break
     if best is None:
         raise SystemExit(
-            f"no record starting with {species!r} and at least {want} bp was "
-            f"found in {path}; pass a panel FASTA whose headers look like "
+            f"no unambiguous {want}-bp candidate starting with {species!r} "
+            f"was found in {path}. Use a FASTA with headers like "
             f"'Escherichia_coli|contig'")
     if best[2] < MIN_KMER_COMPLEXITY:
         raise SystemExit(
@@ -365,6 +365,8 @@ def build_segments(ref: str, seed: int) -> tuple[dict[str, str], list[str]]:
 
     s1 = ref[: snp_at - 50]
     s2 = ref[snp_at - 50: snp_at + 50]                    # reference allele
+    if s2[50] not in "ACGT":
+        raise SystemExit("ambiguous reference base at the example SNP. Select another region")
     s3 = s2[:50] + rng.other_base(s2[50]) + s2[51:]        # alternate allele
     s4 = ref[snp_at + 50: ins_after]
     s5 = ref[ins_after: ins_after + 100]                   # reference allele
@@ -377,7 +379,7 @@ def build_segments(ref: str, seed: int) -> tuple[dict[str, str], list[str]]:
 
 
 def graph_text(segs: dict[str, str], order: list[str], variant: str, seed: int,
-               foreign: str = "") -> tuple[str, dict]:
+               foreign: str = "", contig: str = "chr1") -> tuple[str, dict]:
     """``(GFA text, facts)`` for one variant.
 
     ``foreign`` is the sequence planted on HG2's second haplotype in the
@@ -399,10 +401,15 @@ def graph_text(segs: dict[str, str], order: list[str], variant: str, seed: int,
         rng = Rng(seed + 1000)
         # 8: in no link and in no path -> an isolated node for stats
         extra["8"] = rng.seq(120)
-        # 9: a short path of its own, for qc5 and qc4
-        extra["9"] = rng.seq(150)
-        paths.append(("HG3#1#chr1", ["9"]))
-        links.append(("7", "7"))                        # self-loop
+        # The short path exercises QC5. HG3 also carries the first 75% of
+        # the locus, so its verified extraction clears the 50% prepare gate
+        # while its total size stays below the 80% QC4 floor.
+        extra["9"] = segs["7"][-150:]
+        paths.append(("HG3#1#chr1", ["1", "2", "4"]))
+        paths.append(("HG3#1#short", ["9"]))
+        # A cycle on the exit node of the insertion bubble suppresses that
+        # snarl in vg deconstruct (including -a). Isolate the topology defect.
+        links.append(("9", "9"))
         if foreign:
             # 10: the foreign insert, spliced into HG2#2 between segments 4 and
             # 5.  QC1's containment should drop (HG2#2 no longer sits inside
@@ -412,6 +419,7 @@ def graph_text(segs: dict[str, str], order: list[str], variant: str, seed: int,
             links.append(("10", "5"))
             paths[4] = ("HG2#2#chr1", ["1", "3", "4", "10", "5", "7"])
 
+    paths = [(name.replace("#chr1", "#" + contig), walk) for name, walk in paths]
     lines = ["H\tVN:Z:1.0"]
     for name in order:
         lines.append(f"S\t{name}\t{segs[name]}")
@@ -570,9 +578,15 @@ def write_config(path: str, data_dir: str, haploid_bp: int,
     directory.  A run in which ``prepare`` skips GBZ, the VCF and the
     haplotypes teaches nothing about QC1-QC3.
     """
-    d = data_dir.rstrip("/")
+    def configured_path(base: str, relative: str) -> str:
+        # JSON string syntax is also valid in YAML. Keep spaces, # and
+        # platform-specific separators intact when copying the example.
+        return json.dumps(os.path.abspath(os.path.join(base, relative)), ensure_ascii=False)
+
+    def db(relative: str) -> str:
+        return configured_path(data_dir, relative)
     # ~len/scaled hashes: keep the sketch above min_sketch_size for this slice
-    scaled = max(100, int(haploid_bp / 500))
+    scaled = max(1, haploid_bp // 4_000)
     lines = [
         "# pgqc example configuration.",
         "#",
@@ -582,12 +596,12 @@ def write_config(path: str, data_dir: str, haploid_bp: int,
         "# The databases are the REAL ones, so every step runs for real.  Two",
         "# values are example-only and marked below.",
         "databases:",
-        f"  taxdump: {d}/ncbi_taxonomy",
-        f"  sylph_gtdb: {d}/gtdb-r232-c200-dbv2.syl2db",
-        f"  sylph_euk: {d}/euk_db.syldb",
+        f"  taxdump: {db('ncbi_taxonomy')}",
+        f"  sylph_gtdb: {db('gtdb-r232-c200-dbv2.syl2db')}",
+        f"  sylph_euk: {db('euk_db.syldb')}",
         "  sylph_viral: \"\"          # off by default (see docs/DEPLOY.md)",
-        f"  fcs_gx: {d}/all.gxi",
-        f"  univec: {d}/univec_db/UniVec.fa   # the FASTA, not the .npz",
+        f"  fcs_gx: {db('all.gxi')}",
+        f"  univec: {db('univec_db/UniVec.fa')}   # the FASTA, not the .npz",
         "  genome_size: genome_size.tsv      # EXAMPLE-ONLY range, see below",
         "",
     ]
@@ -599,19 +613,21 @@ def write_config(path: str, data_dir: str, haploid_bp: int,
             "tools:",
         ]
         if code_dir:
-            lines.append(f"  vg: {code_dir.rstrip('/')}/vg-1-78")
+            lines.append(f"  vg: {configured_path(code_dir, 'vg-1-78')}")
         if gx_dist:
-            g = gx_dist.rstrip("/")
-            lines += [f"  gx: {g}/gx", f"  run_gx: {g}/run_gx"]
+            lines += [f"  gx: {configured_path(gx_dist, 'gx')}",
+                      f"  run_gx: {configured_path(gx_dist, 'run_gx')}"]
         lines.append("")
     lines += [
+        "prepare:",
+        f"  sketch_scaled: {scaled}",
+        "",
         "qc1:",
-        "  taxonomy_gtdb: %s/species_db/gtdb-taxonomy.tsv" % d,
-        "  taxonomy_euk: %s/species_db/euk/taxonomy.tsv" % d,
+        f"  taxonomy_gtdb: {db('species_db/gtdb-taxonomy.tsv')}",
+        f"  taxonomy_euk: {db('species_db/euk/taxonomy.tsv')}",
         "  # An EXTERNAL assembly of the declared species.  Never the graph's own",
         "  # reference: containment of a sample in the pangenome that contains it",
-        "  # is circular and always ~1.0.  The whole assembly is used, so the",
-        "  # example graph is a slice of it rather than the reference itself.",
+        "  # is circular. This is the unedited locus from the linear input.",
         f"  reference_fasta: {external_ref}",
         f"  # EXAMPLE-ONLY: scaled=30000 needs a 60 Mb sample for 2,000 hashes;",
         f"  # this slice is {haploid_bp} bp, so the scale is lowered to keep the",
@@ -644,11 +660,11 @@ def write_planted(path: str, variant: str, foreign: tuple = ()) -> None:
         rows += [
             "defective\tsegment 8 in no link and no path\tgraph.gfa\t"
             "stats: isolated nodes",
-            "defective\tself-loop on segment 7\tgraph.gfa\tstats: self-loop fraction",
+            "defective\tself-loop on segment 9\tgraph.gfa\tstats: self-loop fraction",
             "defective\treference FASTA 10% shorter than the reference path\t"
             "reference.fa\tvalidate: reference length",
-            "defective\tHG3#1#chr1 is 150 bp\tgraph.gfa\tqc5: short sequence",
-            "defective\tHG3 haploid size is 150 bp\tmetadata.yaml\t"
+            "defective\tHG3#1#short is 150 bp\tgraph.gfa\tqc5: short sequence",
+            "defective\tHG3 haploid size is about 75% of the locus\tgraph.gfa\t"
             "qc4: genome size",
             "defective\tHG1_h1.fa holds both HG1 alleles (merged diploid)\t"
             "HG1_h1.fa\tqc3: length ratio",
@@ -672,9 +688,11 @@ def main(argv=None) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--outdir", required=True,
                     help="directory to write the dataset into (created if absent)")
-    ap.add_argument("--reference", required=True,
-                    help="reference FASTA to slice (plain or .gz), "
-                         "e.g. /disk/gulin/guoxin/data/chm13_v2.0.fa")
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--bundled", action="store_true",
+                        help="use the included CHM13 region and 35 kb donor. "
+                             "Running QC still needs tools and databases.")
+    source.add_argument("--reference", help="reference FASTA to slice (plain or .gz)")
     ap.add_argument("--region", default=None,
                     help="chr1:1000000-1100000 (1-based, end exclusive); "
                          "default: the first --length bp of --contig")
@@ -682,16 +700,18 @@ def main(argv=None) -> int:
                     help="contig to slice when --region is not given")
     ap.add_argument("--length", type=int, default=DEFAULT_LENGTH,
                     help=f"bp to slice when --region is not given (default {DEFAULT_LENGTH})")
-    ap.add_argument("--data-dir", default="/disk/gulin/guoxin/data",
-                    help="server data directory holding the databases; written "
-                         "into config.yaml as absolute paths")
-    ap.add_argument("--foreign", default="",
+    ap.add_argument("--data-dir", default="data",
+                    help="database directory (default: ./data). The configuration "
+                         "will store absolute database paths.")
+    foreign_args = ap.add_mutually_exclusive_group()
+    foreign_args.add_argument("--foreign", default="",
                     help="FASTA of the contaminant species, used to plant the "
                          "QC1/QC2 defect in the defective variant "
                          "(e.g. contam_multi_species_chroms.fa, whose headers "
-                         "look like 'Escherichia_coli|contig').  Without it "
-                         "those two modules have no defect to find and "
-                         "PLANTED.tsv says so")
+                         "look like 'Escherichia_coli|contig'). Defaults to "
+                         "contam_multi_species_chroms.fa in --data-dir when present")
+    foreign_args.add_argument("--no-foreign", action="store_true",
+                              help="generate only the six local defects, without the foreign insert")
     ap.add_argument("--foreign-species", default="Escherichia_coli",
                     help="prefix of the record to draw the insert from "
                          "(default: %(default)s)")
@@ -700,20 +720,45 @@ def main(argv=None) -> int:
     ap.add_argument("--code-dir", default="",
                     help="directory holding the versioned vg binary, written "
                          "into config.yaml as tools.vg "
-                         "(e.g. /disk/gulin/guoxin/code)")
+                         "(e.g. /path/to/code)")
     ap.add_argument("--gx-dist", default="",
                     help="FCS-GX dist directory holding gx and run_gx, written "
                          "into config.yaml as tools.gx / tools.run_gx "
-                         "(e.g. /home1/gulin/code/fcs-gx/dist)")
+                         "(e.g. /path/to/fcs-gx/dist)")
     ap.add_argument("--variant", choices=("clean", "defective"), default="clean")
     ap.add_argument("--seed", type=int, default=20261218,
                     help="PRNG seed for the planted variants")
     args = ap.parse_args(argv)
 
+    if args.bundled:
+        if (args.region or args.contig != "chr1" or args.length != DEFAULT_LENGTH
+                or args.foreign or args.foreign_species != "Escherichia_coli"
+                or args.foreign_length != FOREIGN_LEN):
+            ap.error("--bundled uses fixed inputs. Use --reference for a custom example.")
+        fixtures = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+        args.reference = os.path.join(fixtures, "chm13.fa")
+        if args.variant == "defective" and not args.no_foreign:
+            args.foreign = os.path.join(fixtures, "ecoli.fa")
+
+    if args.foreign_length <= 0:
+        ap.error("--foreign-length must be positive")
+    if args.variant == "defective" and not args.foreign and not args.no_foreign:
+        candidate = os.path.join(args.data_dir, "contam_multi_species_chroms.fa")
+        if os.path.isfile(candidate):
+            args.foreign = candidate
+            print(f"Using the example panel {candidate}", file=sys.stderr)
+        else:
+            print("WARNING: no example panel found. Only the local defects will be "
+                  "generated. Supply --foreign for the full acceptance test.", file=sys.stderr)
     if args.region:
         contig, start, end = parse_region(args.region)
     else:
         contig, start, end = args.contig, 1, 1 + args.length
+    if not contig or contig == "short" or any(c.isspace() or c in "#|," for c in contig):
+        ap.error("use a contig name without spaces, '#', '|' or ',' and distinct from 'short'")
+    if args.variant == "defective" and args.foreign and args.foreign_length <= (end-start)/4:
+        print("WARNING: the insert occupies at most 20% of the edited path. "
+              "A QC1 containment FAIL is not expected reliably.", file=sys.stderr)
 
     out = os.path.abspath(args.outdir)
     ref = read_region(args.reference, contig, start, end)
@@ -727,7 +772,7 @@ def main(argv=None) -> int:
             args.foreign, args.foreign_length, args.foreign_species)
         foreign_info = (source, len(foreign_seq), complexity)
 
-    gfa, facts = graph_text(segs, order, args.variant, args.seed, foreign_seq)
+    gfa, facts = graph_text(segs, order, args.variant, args.seed, foreign_seq, contig)
 
     write(os.path.join(out, "graph.gfa"), gfa)
     write_taxdump(os.path.join(out, "taxdump"))
@@ -738,12 +783,15 @@ def main(argv=None) -> int:
     if args.variant == "defective":
         ref_seq = ref_seq[: int(len(ref_seq) * 0.9)]
     write_fasta(os.path.join(out, "reference.fa"), contig, ref_seq)
+    # Independent input slice before any graph edits. A dense sketch of
+    # the whole assembly wastes gigabytes on a 100 kb demonstration.
+    write_fasta(os.path.join(out, "external.fa"), contig, ref)
 
     # HG1#2 is always exactly its graph path.  HG1#1 is too, except in the
     # defective variant where it is both HG1 alleles concatenated: a merged
     # diploid, which the QC3 length gate is meant to catch.
-    h1 = facts["paths"]["HG1#1#chr1"]
-    h2 = facts["paths"]["HG1#2#chr1"]
+    h1 = facts["paths"][f"HG1#1#{contig}"]
+    h2 = facts["paths"][f"HG1#2#{contig}"]
     if args.variant == "defective":
         h1 = h1 + h2
     write_fasta(os.path.join(out, "HG1_h1.fa"), contig, h1)
@@ -753,20 +801,21 @@ def main(argv=None) -> int:
     # must contain it too: QC3 compares the graph path against this FASTA, and
     # an assembly that disagreed with the graph would be a second, unintended
     # defect.
-    h2b = facts["paths"]["HG2#2#chr1"]
+    h2b = facts["paths"][f"HG2#2#{contig}"]
     write_fasta(os.path.join(out, "HG2_h2.fa"), contig, h2b)
 
-    haploid = len(facts["paths"]["HG2#1#chr1"])
+    haploid = len(facts["paths"][f"HG2#1#{contig}"])
     write_genome_size(os.path.join(out, "genome_size.tsv"), haploid)
     write_metadata(os.path.join(out, "metadata.yaml"), args.variant, contig,
                    with_hg2_assembly=bool(foreign_seq))
     write_config(os.path.join(out, "config.yaml"), args.data_dir, haploid,
-                 os.path.abspath(args.reference), args.code_dir, args.gx_dist)
+                 "external.fa", args.code_dir, args.gx_dist)
     write_planted(os.path.join(out, "PLANTED.tsv"), args.variant, foreign_info)
 
     print(f"variant:   {args.variant}  seed: {args.seed}")
     print(f"outdir:    {out}")
-    print(f"source:    {args.reference}  {contig}:{start}-{end}  ({len(ref):,} bp)")
+    region = "chr1:1000000-1100000" if args.bundled else f"{contig}:{start}-{end}"
+    print(f"source:    {args.reference}  {region}  ({len(ref):,} bp, end exclusive)")
     print(f"graph:     {facts['n_segments']} segments, {facts['n_links']} links, "
           f"{facts['n_paths']} paths")
     for name, seq in sorted(facts["paths"].items()):

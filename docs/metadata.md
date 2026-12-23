@@ -140,10 +140,7 @@ graph:
     fasta_md5: 09de5349...      # submission only
 ```
 
-Omit the block (or set `name: null`) when the graph has no reference path. That
-is not a degraded mode: the pipeline branches on it, and QC2 falls back to merge
-mode, which is less sensitive — so the report says so rather than pretending the
-two are equivalent.
+Omit the block (or set `name: null`) when the graph has no reference path. QC2 then uses a separate linear screen per haplotype. The two modes use different evidence and coordinate systems. Both can miss short insertions.
 
 An rGFA has no declared reference name, but its rank-0 backbone *is* the
 reference, and `validate` reconstructs it.

@@ -6,3 +6,10 @@ build/
 dist/
 site/
 .pytest_cache/
+.pytest-tmp-*/
+.cache/
+.hoploom-work/
+pip-*/
+pytest-of-*/
+build-env-*/
+build-requirements-*.txt

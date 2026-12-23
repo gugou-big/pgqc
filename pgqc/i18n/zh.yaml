@@ -20,9 +20,26 @@ status:
 # 不是原因码，而是 HTML 报告的标签。与原因码放在同一个目录里，
 # 这样语言切换对每种语言只需读一个文件。
 ui:
-  report_title: "pgqc 质控报告"
+  all: "全部"
+  print: "打印报告"
+  search: "搜索问题"
+  no_matches: "没有匹配的问题"
+  incomplete: "部分检查未完成"
+  review_warnings: "有警告待复核"
+  steps_ran: "已运行 {n} / {total} 步"
+  step:
+    validate: 输入校验
+    prepare: 数据准备
+    stats: 图结构
+    qc1: 物种鉴定
+    qc2: 外源污染
+    qc3: 组装一致性
+    qc4: 基因组大小
+    qc5: 短序列
+    submission: 提交检查
+  report_title: "PGQC 质控报告"
   generated: "生成时间"
-  pgqc_version: "pgqc 版本"
+  pgqc_version: "PGQC 版本"
   outdir: "输出目录"
   species: "物种"
   taxid: "TaxID"
@@ -72,6 +89,30 @@ ui:
   pager_rows: "行"
   lang_toggle: "English"
   self_contained: "本报告自包含，不加载任何外部资源。"
+  nav_overview: "总质控报告"
+  nav_steps: "分步质控"
+  overview_kicker: "泛基因组质量控制"
+  overview_lead: "先看需要处理的问题，再定位到对应步骤与证据。"
+  action_required: "需要处理"
+  all_clear: "全部检查通过"
+  applicable_passed: "适用项均通过"
+  overview_attention: "{modules} 个检查中，共有 {fail} 项阻断、{warn} 项警告。"
+  overview_clear: "{modules} 个检查中未发现阻断项或警告。"
+  step_status: "检查步骤"
+  priority_issues: "待处理问题"
+  module_problems: "本步骤问题"
+  no_module_problems: "本步骤没有 FAIL 或 WARN。"
+  details: "详细信息"
+  full_findings: "查看完整检查结果"
+  run_details: "运行信息"
+  reference_details: "数据库与运行记录"
+  issue_action: "建议处理"
+  metrics_summary: "{n} 项指标"
+  findings_count: "{n} 条检查结果"
+  executed: "已执行"
+  not_executed: "未运行"
+  status_clean: "无异常"
+  status_attention: "需要关注"
   module_desc:
     validate: "元数据、图文件、命名规则与数据库的预检。"
     prepare: "格式统一、图中单倍型提取、deconstruct VCF 与 sketch。"
@@ -140,7 +181,7 @@ W_ASSEMBLY_PATH_UNMATCHED:
 
 W_REFERENCE_LENGTH_MISMATCH:
   title: 参考路径长度与参考 FASTA 不符
-  detail: "图中参考路径为 {observed} bp，FASTA 记录为 {threshold} bp。"
+  detail: "图中参考路径长 {observed} bp，FASTA 长 {threshold} bp。{detail}"
   action: 请确认该参考 FASTA 属于本图。
 
 W_NO_PATHS_RGFA:
@@ -237,14 +278,14 @@ W_SKETCH_FAILED:
 
 # ── stats ───────────────────────────────────────────────────────────────────
 ISOLATED_NODES:
-  title: 孤立节点
-  detail: "{detail}"
-  action: 请删除这些节点，或确认其为有意保留。
+  title: "孤立节点"
+  detail: "有 {observed} 个节点缺少连接和路径覆盖，其中包括 {detail}。"
+  action: "请确认这些节点是否需要保留。"
 
 LOOP_FRACTION:
-  title: 自环边占比偏高
-  detail: "{detail}"
-  action: 请确认这些环是真实结构而非组装伪影。
+  title: "自环比例偏高"
+  detail: "自环边数占总边数的比例为 {detail}。"
+  action: "请核实自环对应真实结构还是组装伪影。"
 
 HUB_DEGREE:
   title: 存在连接度异常高的节点
@@ -257,9 +298,9 @@ W_NO_VARIATION:
   action: 请确认该图本应包含多于一条路径。
 
 W_PATH_MATRIX_INCOMPLETE:
-  title: 路径覆盖矩阵不完整
-  detail: "{detail}"
-  action: "缺失的 sample/hap/contig 组合没有对应路径；依赖它的逐样本检查会报 NA。"
+  title: "路径覆盖矩阵不完整"
+  detail: "预期 {threshold} 条路径，实际找到 {observed} 条。缺失组合包括 {detail}。"
+  action: "请核实每个单倍体应包含哪些序列。"
 
 W_PATH_MATRIX_DUPLICATE:
   title: 同一 sample/hap/contig 组合被多条路径占据
@@ -348,14 +389,14 @@ NA_NO_EXTERNAL_REFERENCE:
   action: 请将 qc1.reference_fasta 指向该物种的线性组装。不能指向图本身：样本在包含它自身的泛基因组中的包含度是循环论证。
 
 E_REFERENCE_PATH_MISMATCH:
-  title: 图中的参考路径与参考 FASTA 不一致
-  detail: "{detail}"
-  action: 图并非由该参考构建，或参考路径处理有误；请核查构建过程与 FASTA。
+  title: "图中的参考路径与参考 FASTA 不一致"
+  detail: "发现 {observed} 条参考路径与 FASTA 不一致。{detail}"
+  action: "请核对输入组装和参考路径提取结果。"
 
 W_VARIANT_SCORE_HIGH:
-  title: 与参考的变异差异超过阈值
-  detail: "样本 {sample}：归一化得分 {observed}，阈值 {threshold}。"
-  action: 高分可能来自污染，也可能是样本本身差异较大；请结合包含度与 QC2 确认。
+  title: "变异得分超过阈值"
+  detail: "样本 {sample} 的归一化得分为 {observed}，超过 {threshold}。"
+  action: "高分也可能来自样本自身差异。请结合包含度和 QC2 结果核查。"
 
 W_SYLPH_FAILED:
   title: sylph 在某个样本与某个数据库上运行失败
@@ -369,24 +410,29 @@ NA_NO_TAXONOMY:
 
 NA_GENUS_NOT_IN_DB:
   title: 无法为外源序列给出属
-  detail: "{detail}"
-  action: 数据库可能不含该类群，或所有命中都低于 ANI 阈值；这不属于物种不符。
+  detail: "Sylph 未能为 {sample} 的外源序列定属（{observed}）。"
+  action: 检查参考库覆盖、序列长度及 Sylph 的有效覆盖度。低覆盖时真实类群也可能被过滤。请保留初筛结果，暂不判定属名。
 
 # ── qc2 ─────────────────────────────────────────────────────────────────────
 CONTAM_CROSS_PHYLUM:
-  title: 检出跨门及以上距离的外源序列
-  detail: "样本 {sample} 中有 {observed} bp 的 '{detail}'。"
-  action: 请移除该区间或重新组装该样本。
+  title: "检出跨门及以上距离的外源序列"
+  detail: "样本 {sample} 有 {observed} bp 命中，投影位置和来源为 {detail}。"
+  action: "插入的投影位置可能超出参考范围。请先查看 clusters.tsv 中的探针内区间，再核实原组装坐标。"
 
 W_LOW_SENSITIVITY_MODE:
-  title: 污染筛查以低灵敏度回退模式运行
-  detail: "图中没有可用参考路径，因此直接筛查整条单倍体序列而非 probe。"
-  action: 短插入可能被漏检；提供参考路径即可使用 probe 模式。
+  title: 逐单倍体 GX 筛查结果需复核
+  detail: "QC2 对每个单倍体分别运行 GX，短插入可能漏检。"
+  action: 请查看各单倍体的 GX 操作报告。有参考路径时可同时检查变异探针。
 
 E_MERGE_MODE_REQUIRES_NO_REFERENCE:
   title: 存在参考路径时不允许使用 merge 模式
   detail: "图中存在参考路径 '{observed}'，必须使用 probe 模式。"
   action: "请去掉 --mode merge。"
+
+E_LINEAR_MODE_REQUIRES_NO_REFERENCE:
+  title: Linear 模式仅适用于没有参考路径的图
+  detail: "图声明了参考路径“{observed}”，因此应使用 probe 模式。"
+  action: "请使用 --mode probe，或从元数据中移除参考路径声明。"
 
 NA_RANK_NOT_CALIBRATED:
   title: 该分类档位没有标定阈值
@@ -416,8 +462,8 @@ W_GRAPH_ASM_BORDERLINE:
 
 W_LENGTH_RATIO_DIPLOID_SUSPECT:
   title: 组装明显长于图中的单倍体
-  detail: "样本 {sample}：长度比 {observed}，超过 {threshold} 即属可疑。"
-  action: 合并或二倍体组装会呈现此特征；请确认该组装只含此单倍体。
+  detail: "{detail} 的组装与图单倍体长度比为 {observed}，超过 {threshold}。"
+  action: "解读比对区间前，请确认组装是否合并了两个单倍体。"
 
 W_HAPLOTYPE_NAME_MISMATCH:
   title: 组装与声明的单倍体不符
@@ -452,12 +498,12 @@ E_CONTIG_PAIRING_FAILED:
 # ── qc4 / qc5 ───────────────────────────────────────────────────────────────
 E_GENOME_SIZE:
   title: 基因组大小超出可接受范围
-  detail: "样本 {sample}：{observed} bp，可接受范围 {threshold}。"
+  detail: "样本 {sample} 长 {observed} bp，超出可接受范围 {threshold}。{detail}"
   action: 请排查污染、错误组装或倍性错误。
 
 E_SHORT_SEQUENCE:
   title: 异常短序列
-  detail: "样本 {sample}：{observed} bp，阈值 {threshold} bp。"
+  detail: "路径 {detail} 长 {observed} bp，低于 {threshold} bp。"
   action: 请确认该序列真实存在而非碎片。
 
 NA_GENOME_SIZE_DB:
@@ -505,3 +551,38 @@ NA_SUBMISSION_NOT_REQUESTED:
   title: 未声明提交意图
   detail: "元数据没有 submission: 块，因此未检查提交完整性。"
   action: "若准备提交，请添加 submission: 块。"
+
+NA_FOREIGN_RANKING:
+  title: "属名的适用范围"
+  detail: "排序已排除目标物种命中，所列属名描述外源序列。"
+  action: "请结合包含度判断样本身份。"
+
+CONTAM_BY_RANK:
+  title: "检出符合分类距离阈值的外源序列"
+  detail: "样本 {sample} 有 {observed} bp 命中，投影位置和来源为 {detail}，筛选阈值为 {threshold}。"
+  action: "请复核分类距离及命中区间。"
+
+W_MERGE_INTERVAL:
+  title: "全单倍体筛查发现可疑区间"
+  detail: "样本 {sample} 在 {detail} 命中 {observed} bp。合并筛查仅作警告。"
+  action: "请对照 GX 原始报告和单倍体序列核查。"
+
+W_LINEAR_INTERVAL:
+  title: GX 在线性筛查中标记了可疑区间
+  detail: "样本 {sample} 在 {detail} 有 {observed} bp 匹配。线性筛查仅报告警告。"
+  action: "检查原始 GX 报告和对应单倍体序列。"
+
+NA_VECTOR_JUNCTION_REVIEW:
+  title: "跨节点短匹配，供复核"
+  detail: "发现 {observed} 个跨零重叠连接的完全匹配，长度至少 {threshold} bp 且短于 50 bp。详见 adapter_junction_candidates.tsv。"
+  action: "请先核查实际路径和未插入接头的参考背景，再判断携带样本。"
+
+NA_SHORT_VECTOR_REVIEW:
+  title: "短片段候选，供复核"
+  detail: "共 {observed} 个完全匹配，长度至少 {threshold} bp 且短于 50 bp。详见 adapter_short_candidates.tsv。这些候选不影响质控结论。"
+  action: "请结合两侧序列和未插入接头的参考背景核查。"
+
+W_UNIVEC_MATCH:
+  title: "检测到与 UniVec 相似的片段"
+  detail: "序列 {contig} 有 {observed} bp 与 {detail} 相似。"
+  action: "请核查命中区域。仅凭序列相似性无法确定是否残留接头。"

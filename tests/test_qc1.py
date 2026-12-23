@@ -384,9 +384,17 @@ def test_excluded_unplaced_prefixes_are_expanded_to_real_contigs(tmp_path,
 
 # ── step 2: variant score ───────────────────────────────────────────────────
 
-def test_variant_score_reports_a_missing_python_package(tmp_path):
+def test_variant_score_reports_a_missing_python_package(tmp_path, monkeypatch):
     # The real script is run: pysam is absent here, and its own message is what
     # has to be recognised, so the step says SKIPPED rather than "tool failed".
+    # Shadow the optional package even on machines/CI where it is installed.
+    shadow = tmp_path / "no_pysam"
+    shadow.mkdir()
+    (shadow / "pysam.py").write_text(
+        "raise ModuleNotFoundError(\"No module named 'pysam'\", name='pysam')\n",
+        encoding="utf-8")
+    old = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv("PYTHONPATH", str(shadow) + (os.pathsep + old if old else ""))
     out = os.path.join(str(tmp_path), "out")
     vcf = os.path.join(str(tmp_path), "v.vcf.gz")
     with open(vcf, "wb") as fh:
@@ -518,3 +526,102 @@ def test_tie_break_keeps_the_second_place_consistent():
     items = [("Alpha", 50.0, 96.0), ("Beta", 49.8, 98.0), ("Gamma", 10.0, 99.0)]
     ranked = A.rank_with_tiebreak(items, 1.0)
     assert [r[0] for r in ranked] == ["Beta", "Alpha", "Gamma"]
+
+
+def test_placeholder_genus_can_be_resolved_from_genome_description():
+    """A placeholder GTDB genus must not erase the named genus in a RefSeq description.
+
+    The R232 classification puts the E. coli strains CP178306.1 / CP178308.1 in
+    placeholder genera G047199095 / G047199115.  The raw calls stay visible,
+    but the active ranking may use the named binomial already present in the
+    local genome header; otherwise a 100% E. coli sample becomes unassigned.
+    """
+    from pgqc.scripts import qc1_sylph_assign as A
+
+    tax = {
+        "GCA_047199095.1": "d__Bacteria;p__Pseudomonadota;g__G047199095;s__G047199095 sp047199095",
+        "GCF_000005845.2": "d__Bacteria;p__Pseudomonadota;g__Escherichia;s__Escherichia coli",
+    }
+    recs = [
+        {"genome": "GCA_047199095.1_genomic.fna.gz", "abund": 53.48, "ani": 97.82,
+         "source": "gtdb", "desc": "CP178306.1 Escherichia coli strain ECGI0523 chromosome"},
+    ]
+    got = A.summarise(recs, tax, 90.0, "Archaea")
+    assert A.clean(got[0]) == "Escherichia"
+    assert got[1] == 53.48
+    assert A.clean(got[3]) == "Escherichia coli"
+    assert got[12] == 0  # nothing was dropped: this evidence was recovered
+    assert A.clean(got[13]) == "G047199095"
+    assert A.clean(got[14]) == "G047199095 sp047199095"
+    assert "resolved from genome description" in got[9]
+
+
+def test_unrecognised_placeholder_description_still_abstains():
+    """Free-text placeholders without a known published genus stay unassigned."""
+    from pgqc.scripts import qc1_sylph_assign as A
+
+    tax = {
+        "GCA_001": "d__Bacteria;p__Pseudomonadota;g__G047199095;s__G047199095 sp047199095",
+        "GCA_002": "d__Bacteria;p__Bacillota;g__Bacillus;s__Bacillus subtilis",
+    }
+    recs = [
+        {"genome": "GCA_001", "abund": 80.0, "ani": 99.0, "source": "gtdb", "desc": "uncultured bacterium"},
+    ]
+    got = A.summarise(recs, tax, 90.0, "Archaea")
+    assert got[0] == "" and got[3] == ""
+    assert got[12] == 1
+    assert A.clean(got[13]) == "G047199095"
+
+
+def test_abundance_is_summed_across_distinct_reference_genomes_within_database():
+    """Species abundance must recover a taxon's split mass in one profile."""
+    from pgqc.scripts import qc1_sylph_assign as A
+
+    tax = {
+        "GCF_000001": "d__Bacteria;p__Pseudomonadota;g__Escherichia;s__Escherichia coli",
+        "GCF_000002": "d__Bacteria;p__Pseudomonadota;g__Escherichia;s__Escherichia coli",
+        "GCF_000003": "d__Bacteria;p__Pseudomonadota;g__Escherichia;s__Escherichia albertii",
+    }
+    records = [
+        {"genome": "GCF_000001", "abund": 53.2158, "ani": 97.82,
+         "source": "gtdb", "desc": "Escherichia coli strain A"},
+        {"genome": "GCF_000002", "abund": 46.7842, "ani": 100.0,
+         "source": "gtdb", "desc": "Escherichia coli strain B"},
+        {"genome": "GCF_000003", "abund": 0.5, "ani": 96.0,
+         "source": "gtdb", "desc": "Escherichia albertii"},
+    ]
+
+    got = A.summarise(records, tax, 90.0, "Archaea")
+    assert A.clean(got[0]) == "Escherichia"
+    assert got[1] == pytest.approx(100.5)
+    assert A.clean(got[3]) == "Escherichia coli"
+    assert got[4] == pytest.approx(100.0)
+    assert got[5] == pytest.approx((53.2158 * 97.82 + 46.7842 * 100.0) / 100.0)
+
+    per_db = A.per_database_top(records, tax, 90.0, "Archaea", [], n=3)
+    species = per_db["gtdb"]["species"]
+    assert species[0] == ("Escherichia coli", pytest.approx(100.0))
+
+
+def test_abundance_is_not_added_across_independent_databases_and_duplicate_genomes():
+    """One genome is counted once, and independent DB percentages stay separate."""
+    from pgqc.scripts import qc1_sylph_assign as A
+
+    tax = {
+        "GCF_000001": "d__Bacteria;p__Pseudomonadota;g__Escherichia;s__Escherichia coli",
+        "GCF_000002": "d__Bacteria;p__Pseudomonadota;g__Escherichia;s__Escherichia coli",
+    }
+    records = [
+        {"genome": "GCF_000001", "abund": 53.0, "ani": 97.0,
+         "source": "gtdb", "desc": "Escherichia coli strain A"},
+        {"genome": "GCF_000001", "abund": 53.5, "ani": 97.2,
+         "source": "gtdb", "desc": "Escherichia coli strain A duplicate"},
+        {"genome": "GCF_000002", "abund": 46.5, "ani": 99.0,
+         "source": "gtdb", "desc": "Escherichia coli strain B"},
+        {"genome": "GCF_000001", "abund": 90.0, "ani": 96.0,
+         "source": "euk", "desc": "Escherichia coli strain A"},
+    ]
+
+    got = A.summarise(records, tax, 90.0, "Archaea")
+    assert got[4] == pytest.approx(100.0)
+    assert got[9] == ""

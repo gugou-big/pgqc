@@ -21,9 +21,26 @@ status:
 # Not reason codes: the labels of the HTML report.  Kept in the same catalogue
 # so the language toggle reads one file per language.
 ui:
-  report_title: "pgqc quality control report"
+  all: "All"
+  print: "Print report"
+  search: "Search issues"
+  no_matches: "No matching issues"
+  incomplete: "Checks incomplete"
+  review_warnings: "Review warnings"
+  steps_ran: "{n} of {total} steps run"
+  step:
+    validate: Input validation
+    prepare: Data preparation
+    stats: Graph structure
+    qc1: Species identity
+    qc2: Contamination
+    qc3: Assembly concordance
+    qc4: Genome size
+    qc5: Short sequences
+    submission: Submission
+  report_title: "PGQC QUALITY CONTROL REPORT"
   generated: "Generated"
-  pgqc_version: "pgqc version"
+  pgqc_version: "PGQC version"
   outdir: "Output directory"
   species: "Species"
   taxid: "TaxID"
@@ -73,6 +90,30 @@ ui:
   pager_rows: "rows"
   lang_toggle: "中文"
   self_contained: "Self-contained report: no external resource is loaded."
+  nav_overview: "Overview"
+  nav_steps: "Quality checks"
+  overview_kicker: "Pan-genome quality control"
+  overview_lead: "See what needs attention first, then trace each issue to its step."
+  action_required: "Action required"
+  all_clear: "All checks passed"
+  applicable_passed: "All applicable checks passed"
+  overview_attention: "{fail} blocking and {warn} warning findings across {modules} checks."
+  overview_clear: "No blocking or warning findings across {modules} checks."
+  step_status: "Step status"
+  priority_issues: "Priority issues"
+  module_problems: "Issues in this step"
+  no_module_problems: "No blocking or warning findings in this step."
+  details: "Details"
+  full_findings: "Full findings table"
+  run_details: "Run information"
+  reference_details: "Databases and run records"
+  issue_action: "Recommended action"
+  metrics_summary: "{n} recorded metrics"
+  findings_count: "{n} findings"
+  executed: "Executed"
+  not_executed: "Not run"
+  status_clean: "Clean"
+  status_attention: "Needs attention"
   module_desc:
     validate: "Pre-flight checks on metadata, graph, naming and databases."
     prepare: "Format unification, graph haplotype extraction, deconstruct VCF and sketches."
@@ -141,7 +182,7 @@ W_ASSEMBLY_PATH_UNMATCHED:
 
 W_REFERENCE_LENGTH_MISMATCH:
   title: Reference path length differs from the reference FASTA
-  detail: "The graph's reference path is {observed} bp, the FASTA records {threshold} bp."
+  detail: "The graph reference spans {observed} bp and the FASTA records {threshold} bp. {detail}"
   action: Confirm the reference FASTA belongs to this graph.
 
 W_NO_PATHS_RGFA:
@@ -238,14 +279,14 @@ W_SKETCH_FAILED:
 
 # ── stats ───────────────────────────────────────────────────────────────────
 ISOLATED_NODES:
-  title: Isolated nodes
-  detail: "{detail}"
-  action: Remove them or confirm they are intentional.
+  title: "Isolated nodes"
+  detail: "{observed} nodes have neither links nor paths. Examples include {detail}."
+  action: "Check whether these nodes should be retained."
 
 LOOP_FRACTION:
-  title: High fraction of self-loop edges
-  detail: "{detail}"
-  action: Confirm the loops are real and not an assembly artefact.
+  title: "High self-loop fraction"
+  detail: "Self-loops account for {detail} of the edges."
+  action: "Check whether the loops represent real structure or assembly artefacts."
 
 HUB_DEGREE:
   title: Abnormally connected node
@@ -258,9 +299,9 @@ W_NO_VARIATION:
   action: Confirm this graph is meant to hold more than one path.
 
 W_PATH_MATRIX_INCOMPLETE:
-  title: Path coverage matrix is incomplete
-  detail: "{detail}"
-  action: "A missing sample/hap/contig combination has no path; per-sample checks that need it will report NA."
+  title: "Missing paths"
+  detail: "The graph has {observed} of {threshold} expected paths. Missing combinations include {detail}."
+  action: "Check whether the contigs are expected on each haplotype."
 
 W_PATH_MATRIX_DUPLICATE:
   title: A sample/hap/contig combination is claimed by several paths
@@ -349,14 +390,14 @@ NA_NO_EXTERNAL_REFERENCE:
   action: "Point qc1.reference_fasta at such an assembly. Not the graph: containment of a sample in the pangenome that contains it is circular."
 
 E_REFERENCE_PATH_MISMATCH:
-  title: The graph's reference path differs from the reference FASTA
-  detail: "{detail}"
-  action: "The graph was not built from this reference, or the path was handled incorrectly; check the build and the FASTA."
+  title: "Reference paths differ from the FASTA"
+  detail: "{observed} reference paths disagree with the FASTA. {detail}"
+  action: "Check the input assembly and reference path extraction."
 
 W_VARIANT_SCORE_HIGH:
   title: Variant divergence from the reference is above the threshold
-  detail: "Sample {sample}: normalized score {observed}, threshold {threshold}."
-  action: "A high score can mean contamination or a legitimately divergent sample; confirm with containment and QC2."
+  detail: "Sample {sample} has a normalized score of {observed}, above {threshold}."
+  action: "Check containment and QC2 for evidence of contamination or divergence."
 
 W_SYLPH_FAILED:
   title: sylph profiling failed for one sample and database
@@ -370,24 +411,29 @@ NA_NO_TAXONOMY:
 
 NA_GENUS_NOT_IN_DB:
   title: No genus could be assigned to the foreign sequence
-  detail: "{detail}"
-  action: "The databases may not contain this taxon, or every hit was below the ANI threshold. This is not a species mismatch."
+  detail: "Sylph could not assign a genus to {sample} ({observed})."
+  action: "Check database representation, sequence length and Sylph effective coverage. Low coverage can filter out the true reference. Keep the screen result and leave genus unresolved."
 
 # ── qc2 ─────────────────────────────────────────────────────────────────────
 CONTAM_CROSS_PHYLUM:
-  title: Foreign sequence at cross-phylum distance or beyond
-  detail: "{observed} bp of '{detail}' in sample {sample}."
-  action: Remove the interval or re-assemble the sample.
+  title: "Foreign sequence at cross-phylum distance or beyond"
+  detail: "Sample {sample} has a {observed} bp match. Projected location and taxon are {detail}."
+  action: "Check the probe-local interval in clusters.tsv. Insertions may project past the reference. Confirm the assembly coordinates before editing."
 
 W_LOW_SENSITIVITY_MODE:
-  title: Contamination screening ran in the low-sensitivity fallback mode
-  detail: "No reference path was available, so whole-haplotype sequences were screened instead of probes."
-  action: Short insertions may be missed; supply a reference path to use probe mode.
+  title: Whole-haplotype GX screening needs review
+  detail: "QC2 screens each haplotype separately. Short insertions can be missed."
+  action: Review individual action reports. Where possible, also screen the variant probes.
 
 E_MERGE_MODE_REQUIRES_NO_REFERENCE:
   title: Merge mode is not allowed when a reference path exists
   detail: "The graph has reference path '{observed}', so probe mode must be used."
   action: "Drop --mode merge."
+
+E_LINEAR_MODE_REQUIRES_NO_REFERENCE:
+  title: Linear mode is only available without a reference path
+  detail: "The graph has reference path '{observed}', so probe mode must be used."
+  action: "Use --mode probe or remove the reference path from the metadata."
 
 NA_RANK_NOT_CALIBRATED:
   title: Threshold for this taxonomic rank is not calibrated
@@ -417,8 +463,8 @@ W_GRAPH_ASM_BORDERLINE:
 
 W_LENGTH_RATIO_DIPLOID_SUSPECT:
   title: The assembly is much longer than the graph haplotype
-  detail: "Sample {sample}: ratio {observed}, suspect above {threshold}."
-  action: "A merged or diploid assembly looks like this; confirm the assembly is this haplotype only."
+  detail: "The assembly-to-graph length ratio for {detail} is {observed}, above {threshold}."
+  action: "Check for a merged diploid assembly before interpreting the intervals."
 
 W_HAPLOTYPE_NAME_MISMATCH:
   title: The assembly does not look like the declared haplotype
@@ -453,12 +499,12 @@ E_CONTIG_PAIRING_FAILED:
 # ── qc4 / qc5 ───────────────────────────────────────────────────────────────
 E_GENOME_SIZE:
   title: Genome size outside the accepted range
-  detail: "Sample {sample}: {observed} bp, accepted range {threshold}."
+  detail: "Sample {sample} measures {observed} bp, outside {threshold}. {detail}"
   action: Check for contamination, mis-assembly or a ploidy error.
 
 E_SHORT_SEQUENCE:
   title: Abnormally short sequence
-  detail: "Sample {sample}: {observed} bp, threshold {threshold} bp."
+  detail: "Path {detail} is {observed} bp long, below {threshold} bp."
   action: Confirm the sequence is real and not a fragment.
 
 NA_GENOME_SIZE_DB:
@@ -506,3 +552,38 @@ NA_SUBMISSION_NOT_REQUESTED:
   title: No submission was declared
   detail: "The metadata has no submission: block, so submission completeness was not checked."
   action: "Add a submission: block if this material is going to be submitted."
+
+NA_FOREIGN_RANKING:
+  title: "Scope of the genus assignment"
+  detail: "Ranking excludes target hits and describes the foreign sequence."
+  action: "Interpret this result together with the containment check."
+
+CONTAM_BY_RANK:
+  title: "Foreign sequence above the configured rank cutoff"
+  detail: "Sample {sample} has a {observed} bp match. Projected location and taxon are {detail} (cutoff {threshold})."
+  action: "Review the taxonomic distance and verify the reported interval."
+
+W_MERGE_INTERVAL:
+  title: "GX flagged a whole-haplotype interval"
+  detail: "Sample {sample} has a {observed} bp match at {detail}. Whole-haplotype screening reports warnings only."
+  action: "Check the original GX report and the haplotype sequence."
+
+W_LINEAR_INTERVAL:
+  title: "GX flagged a linear-screening interval"
+  detail: "Sample {sample} has a {observed} bp match at {detail}. Linear screening reports warnings only."
+  action: "Check the original GX report and the haplotype sequence."
+
+NA_VECTOR_JUNCTION_REVIEW:
+  title: "Short UniVec matches spanning graph links"
+  detail: "{observed} exact matches of at least {threshold} bp and under 50 bp span zero-overlap links. See adapter_junction_candidates.tsv."
+  action: "Check path support and the unspiked reference before assigning a carrier."
+
+NA_SHORT_VECTOR_REVIEW:
+  title: "Short UniVec matches for review"
+  detail: "{observed} exact matches of at least {threshold} bp and under 50 bp are in adapter_short_candidates.tsv. They do not change the QC verdict."
+  action: "Review the sequence context and compare with an unspiked reference."
+
+W_UNIVEC_MATCH:
+  title: "Similarity to a UniVec sequence"
+  detail: "{contig}: {observed} bp match to {detail}"
+  action: "Inspect the matching region. Shared sequence alone does not establish adapter carry-over."

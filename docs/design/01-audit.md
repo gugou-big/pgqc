@@ -101,10 +101,10 @@
 `common.sh` 中的默认值全部绑定在一台服务器上：
 
 ```
-ROOT=/disk/gulin/guoxin            # 全部数据/结果根目录
-CONDA_ENV=guoxin                   # 环境名
+ROOT=/srv/pgqc            # 全部数据/结果根目录
+CONDA_ENV=pgqc                     # 环境名（示例）
 VG=${ROOT}/code/vg-1-78            # vg 以二进制副本形式放在代码目录
-GX_DIST=/home1/gulin/code/fcs-gx/dist
+GX_DIST=/opt/fcs-gx/dist
 ```
 
 `qc3_v2.sh`、`qc45_size_check.sh` 带 `#SBATCH` 头和 `<CODE_DIR>` / `<DATA_DIR>` 占位符，

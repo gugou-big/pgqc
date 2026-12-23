@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block site_meta %}
+  {# static-i18n already builds page-specific links in the language menu and
+     in sitemap.xml. Material treats alternate URLs as language roots and
+     would request a nonexistent sitemap for every individual page. #}
+  {% for line in super().splitlines() %}
+    {% if '<link rel="alternate"' not in line or 'hreflang=' not in line %}
+      {{ line | safe }}
+    {% endif %}
+  {% endfor %}
+{% endblock %}

@@ -4,11 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pgqc"
-version = "0.1.0"
+version = "0.2.0"
 description = "Quality control for pangenome graphs and their companion haplotype assemblies"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "TBD" }
 authors = [{ name = "Gu Lin" }]
 keywords = ["pangenome", "graph", "quality control", "GFA", "assembly"]
 classifiers = [
@@ -43,19 +42,24 @@ docs = [
 
 [project.scripts]
 pgqc = "pgqc.cli:main"
+pgqc-example = "pgqc_examples.make_example:main"
+pgqc-check-example = "pgqc_examples.check_example:main"
 
 [project.urls]
 Homepage = "https://github.com/gugou-big/pgqc"
 
 [tool.setuptools]
+include-package-data = false
 # pgqc.scripts holds the algorithm scripts migrated from the research code
 # (stage 4).  They must ship with the package: a user who ran `pip install pgqc`
 # has no repository checkout, so a script path outside the package would not
 # exist on the machine that runs QC1/QC2.
-packages = ["pgqc", "pgqc.modules", "pgqc.report", "pgqc.scripts"]
+packages = ["pgqc", "pgqc.modules", "pgqc.report", "pgqc.scripts", "pgqc_examples"]
+package-dir = {pgqc_examples = "data/example"}
 
 [tool.setuptools.package-data]
-pgqc = ["i18n/*.yaml"]
+pgqc = ["i18n/*.yaml", "report/*.css", "report/*.js"]
+pgqc_examples = ["README.md", "fixtures/*.fa"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

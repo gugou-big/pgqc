@@ -221,6 +221,32 @@ def test_scientific_name_is_used_not_synonyms(taxdump):
     assert t.name(HUMAN) == "Homo sapiens"       # not "human"
 
 
+def test_direct_name_does_not_invalidate_later_lineage(taxdump):
+    t = Taxonomy(taxdump)
+    assert t.name(HUMAN) == "Homo sapiens"
+    assert not t.nodes
+    assert t.name(HUMAN) == "Homo sapiens"
+    lineage = t.lineage(HUMAN)
+    assert lineage[0].name == "Homo sapiens" and lineage[-1].name == "root"
+    assert t.genus(HUMAN) == "Homo"
+    assert t.distance(HUMAN, ECOLI) == "cross_domain"
+
+
+def test_direct_name_rejects_orphan_and_malformed_node(tmp_path):
+    (tmp_path / "nodes.dmp").write_text("1 | 1 | no rank |\n21 | bad | species |\n")
+    (tmp_path / "names.dmp").write_text(
+        "20 | Orphan | | scientific name |\n21 | Bad | | scientific name |\n")
+    t = Taxonomy(str(tmp_path))
+    assert t.name(20) is None and t.name(21) is None
+
+
+def test_direct_name_ignores_prior_common_name(tmp_path):
+    (tmp_path / "nodes.dmp").write_text("1|1|no rank|\n 7 | 1 | species |\n")
+    (tmp_path / "names.dmp").write_text(
+        "7 | human | | common name |\n7 | Homo sapiens | | scientific name |\n")
+    assert Taxonomy(str(tmp_path)).name(7) == "Homo sapiens"
+
+
 def test_rank_lookup(taxdump):
     t = Taxonomy(taxdump)
     assert t.rank(HUMAN) == "species"

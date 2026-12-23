@@ -9,13 +9,12 @@ read.
 
 ## How pgqc uses its dependencies
 
-This matters more than the licence list: **pgqc ships none of these.** It is a
-Python package that runs the external tools as **subprocesses** (`pgqc/runner.py`
-calls `subprocess.run`), and imports only two Python libraries.
+PGQC invokes external tools as subprocesses using `pgqc/runner.py`.
+The wheel declares Python dependencies that pip installs separately.
 
 | dependency | how pgqc uses it | shipped in the wheel? |
 | :--- | :--- | :--- |
-| `PyYAML`, `numpy` | `import` | yes — declared runtime dependencies |
+| `PyYAML`, `numpy` | `import` | no, required dependencies |
 | `pysam` | `import` (optional extra) | no — installed by the user |
 | `vg`, `odgi`, `sourmash`, `sylph`, `samtools`, `kmc`, `kmc_tools`, `bgzip`, `tabix`, `gx`, `run_gx` | **subprocess only** | no — must be on `PATH` or named in `tools:` |
 

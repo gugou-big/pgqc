@@ -79,12 +79,22 @@ def run(args, cfg: Dict[str, Any], logger, ckpt) -> ModuleResult:
     res = ModuleResult(module="report")
     res.params = {"report": dict(cfg.get("report") or {})}
 
-    entries, records = summary_mod.collect(outdir)
+    included = getattr(args, "_included", None)
+    if included is None:
+        excluded = summary_mod.excluded_outputs(outdir)
+    else:
+        skip = [m for m in summary_mod.PIPELINE if m not in included]
+        if getattr(args, "_stale_preflight", False):
+            skip.append("validate")
+        excluded = summary_mod.excluded_outputs(outdir, skip)
+    entries, records = summary_mod.collect(outdir, included=included, excluded_modules=excluded)
     context = _context(args, cfg, entries)
     context["lang"] = lang
     generated = time.strftime("%Y-%m-%d %H:%M:%S%z")
 
     payload = summary_mod.build_summary(entries, records, context)
+    if excluded:
+        payload["excluded_outputs"] = excluded
     payload["generated"] = generated
     # ``complete`` / ``not_run`` come from build_summary: it knows which modules
     # are expected (a missing ``validate`` result is not an incomplete run).

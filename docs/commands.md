@@ -68,17 +68,12 @@ Species identity.
 
 | option | meaning |
 | :--- | :--- |
-| `--rank-level {genus,species,family}` | level the identification is made at (default genus) |
+| `--rank-level {genus,species,family}` | The verdict uses genus. Species is descriptive. Family is unavailable |
 | `--top-k N` | hits reported per database |
-| `--skip-taxid TAXID` | ignore a taxid in the sylph report (repeatable) |
+| `--sylph-min-count-correct N` | Sylph correction for eukaryotes, default 1. Use 3 for the stricter setting |
+| `--skip-taxid TAXID` | compatibility option, recorded as NA without filtering |
 
-Four steps: reference-path check → VCF allele score → containment against the
-external assembly → sylph on the samples containment flagged.
-
-The sylph step answers *what is the foreign sequence?*, not *is this the
-declared species*: the target's own hits are removed before ranking, so the top
-call of a flagged sample is the contaminant by construction. It is reported as
-an identification, not compared against the declared genus.
+QC1 checks the reference path and VCF, then evaluates containment against the external assembly. Sylph runs only on flagged haplotypes. PGQC removes target hits, drops repeated genome records and sums distinct genomes for each taxon within a database. Each database is normalized independently. The top call across databases is a lead for review. Reported abundance measures support in a profile and cannot give the fraction of contaminant bases in the sample.
 
 ## `pgqc qc2`
 
@@ -86,22 +81,18 @@ Foreign contamination.
 
 | option | meaning |
 | :--- | :--- |
-| `--mode {probe,merge}` | `probe` (default) or `merge`; merge is only valid without a reference path |
-| `--probe-length BP` | target probe length (default 5000) |
+| `--mode {probe,linear}` | `probe` by default. Choose `linear` with or without a reference. The deprecated `merge` alias uses the same separate runs |
+| `--probe-length BP` | total flanks (default 5000 bp), plus the ALT sequence |
 | `--probe-mode {allele,haplotype}` | probe construction |
-| `--min-rank RANK` | minimum taxonomic distance to report (default `cross_phylum`) |
-| `--thresholds YAML` | a calibrated threshold file |
+| `--min-rank RANK` | minimum taxonomic distance, default `cross_phylum` |
+| `--thresholds TSV` | [per-rank threshold table](configuration.md) |
+| `--no-adapter-short-review` | disable the separate 28–49 bp exact review tier |
+| `--adapter-short-min BP` | minimum exact candidate length, 20–49 bp (default 28). Requires review with a 50 bp first formal tier |
+| `--adapter-junction-review` | also review short matches spanning a single 0M link, using temporary disk space |
 
-`min-rank` accepts `cross_domain`, `cross_kingdom`, `cross_phylum`,
-`cross_class`, `cross_order`, `within_order`, `within_family`. The last three
-had no positive samples in the calibration set and are not calibrated.
+`probe` uses variant alleles from the deconstruct VCF. Trace a match to its probe and carriers in the cluster table. Without a reference path QC2 automatically uses `linear`, which runs `run_gx` once per complete haplotype FASTA and restores the original coordinates before combining intervals. Completed reports can be reused. Action intervals require review. Failed or missing haplotypes make the screen incomplete.
 
-Probe mode: variant probes from the deconstruct VCF → `gx split-fasta | gx
-align` → `gx taxify` → interval report. Merge mode hands every whole haplotype
-to `run_gx` as one sequence; it is capped at `WARN`, because short insertions
-are diluted by the whole genome and are much less likely to be detected.
-
-The UniVec adapter screen runs on `graph.p.gfa` when a database is configured.
+The default scope covers cross-domain, cross-kingdom and cross-phylum signals. Evidence for closer relatives is limited. A configured UniVec FASTA enables a separate graph segment scan. Use `pgqc run --qc2-mode linear` for linear screening in the full workflow.
 
 ## `pgqc qc3`
 

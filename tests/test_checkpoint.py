@@ -23,6 +23,18 @@ def test_done_module_with_matching_params_is_reused(tmp_path):
     assert ck.is_done("qc2", params)
 
 
+def test_replaced_action_table_invalidates_cached_qc2(tmp_path):
+    ck = Checkpoint(str(tmp_path))
+    out = tmp_path / "action.tsv"
+    out.write_text("complete output\n")
+    ck.start("qc2", {})
+    ck.finish("qc2", outputs=[out.name])
+    out.write_text("partial")
+    loaded = Checkpoint(str(tmp_path))
+    assert not loaded.is_done("qc2", {})
+    assert "changed" in loaded.why_not_reused("qc2", {})
+
+
 def test_changed_params_invalidate(tmp_path):
     ck = Checkpoint(str(tmp_path))
     ck.start("qc2", {"min_rank": "cross_phylum"})

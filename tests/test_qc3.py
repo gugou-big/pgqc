@@ -321,11 +321,12 @@ def test_gate_failure_stops_the_comparison(tmp_path):
     assert "score" not in res.metrics["samples"]["HG1_h1"]
 
 
-def test_ratio_two_warns_but_still_runs_the_comparison(tmp_path):
+def test_ratio_two_warns_but_still_runs_the_comparison(tmp_path, monkeypatch):
     # Exactly 2.0 is inside the documented gate; it warns and proceeds.  With
     # no sourmash here the engine then falls back to KMC, and with no KMC
     # either the localise step is SKIPPED -- the point is that the length gate
     # did not stop the run.
+    monkeypatch.setattr(Q3.runner, "which", lambda _name: None)
     out, md = _length_setup(tmp_path, 1000, 2000)
     res = _run(tmp_path, md=md, out=out)
     length_findings = _by_check(res, "QC3.LENGTH")

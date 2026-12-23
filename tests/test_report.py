@@ -89,6 +89,19 @@ def test_a_missing_validate_result_is_not_an_incomplete_run(tmp_path):
     assert payload["not_run"] == []
 
 
+def test_pass_and_na_show_applicable_checks_as_passed(tmp_path):
+    _write_result(tmp_path, "validate", [Finding("OPT", Status.NA),
+                                         Finding("INPUT", Status.PASS)])
+    for module in S.PIPELINE:
+        _write_result(tmp_path, module, [Finding("OK", Status.PASS)])
+    entries, records = S.collect(tmp_path)
+    payload = S.build_summary(entries, records)
+    assert payload["status"] == "PASS" and payload["exit_code"] == EXIT_OK
+    assert payload["counts"]["NA"] == 1 and payload["complete"]
+    page = H.render_index(payload, entries, records, lang="zh")
+    assert "适用项均通过" in page and "All applicable checks passed" in page
+
+
 def test_an_unreadable_result_is_a_failure_not_an_absence(tmp_path):
     out = str(tmp_path)
     d = os.path.join(out, "qc1")

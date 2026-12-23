@@ -296,6 +296,26 @@ def extract_haplotype(gbz: str, stem: str, names: Sequence[str], out_fa: str,
     from .. import fasta as fasta_mod
 
     listing = out_fa + ".paths.txt"
+    # vg 1.78 stores a GBWT thread suffix on GBZ path names (#0).  The path
+    # table uses the GFA P-line spelling, so translate before asking vg to
+    # extract; otherwise `vg paths -F -p` returns an empty file.
+    gbz_listing = out_fa + ".gbz_paths.txt"
+    try:
+        runner.run([vg, "paths", "-L", "-x", gbz], logdir=logdir,
+                   label=f"vg_paths_names_{stem}", inputs=[gbz],
+                   outputs=[gbz_listing], stdout_path=gbz_listing)
+        with open(gbz_listing, encoding="utf-8", errors="replace") as afh:
+            stored = [ln.strip() for ln in afh if ln.strip()]
+        aliases: Dict[str, str] = {}
+        for actual in stored:
+            aliases[actual] = actual
+            base, sep, suffix = actual.rpartition("#")
+            if sep and suffix.isdigit():
+                aliases.setdefault(base, actual)
+        names = [aliases.get(n, n) for n in names]
+    finally:
+        if os.path.exists(gbz_listing):
+            os.remove(gbz_listing)
     with open(listing, "w", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(names) + "\n")
     part = out_fa + ".part"

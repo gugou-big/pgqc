@@ -55,13 +55,12 @@
 
 | 选项 | 含义 |
 | :--- | :--- |
-| `--rank-level {genus,species,family}` | 判定所在的分类阶元（默认 genus） |
+| `--rank-level {genus,species,family}` | 正式判定使用属。种名供参考，科级暂不支持 |
 | `--top-k N` | 每个库报告的命中数 |
-| `--skip-taxid TAXID` | 在 sylph 报告中忽略某个 taxid（可重复） |
+| `--sylph-min-count-correct N` | 真核库的 Sylph 丰度校正参数，默认 1，设为 3 可恢复较严格设置 |
+| `--skip-taxid TAXID` | 兼容选项。目前记录 NA，不执行 TaxID 过滤 |
 
-四步：参考路径检查 → VCF 等位基因评分 → 对外部组装的 containment → 对 containment 标记出的样本跑 sylph。
-
-sylph 回答的是*外源序列是什么*，不是*这是不是声明的物种*：目标自身的命中在排序前已被剔除，所以被标记样本的首位必然是污染。它作为**鉴定结果**报告，不与声明的属做比对。
+QC1 检查参考路径和 VCF 等位基因，随后用外部参考评估包含度。仅对被标记的单倍体运行 Sylph。剔除声明宿主后，同库同一分类单元下的不同基因组丰度相加，重复行去重，跨库不相加。丰度表示该库中保留参考的相对支持，不能直接解读为样本污染比例。不同库独立归一化，跨库首位仅供排查。近缘物种可能共享序列，命名仍需独立证据。
 
 ## `pgqc qc2`
 
@@ -69,17 +68,18 @@ sylph 回答的是*外源序列是什么*，不是*这是不是声明的物种*�
 
 | 选项 | 含义 |
 | :--- | :--- |
-| `--mode {probe,merge}` | `probe`（默认）或 `merge`；merge 仅在无参考路径时有效 |
-| `--probe-length BP` | 目标探针长度（默认 5000） |
+| `--mode {probe,linear}` | 默认 `probe`。有无参考均可指定 `linear`。旧名 `merge` 调用相同的逐单倍体流程 |
+| `--probe-length BP` | 两侧上下文总长度，默认 5000 bp，实际探针还含 ALT |
 | `--probe-mode {allele,haplotype}` | 探针构建方式 |
-| `--min-rank RANK` | 报告的最小分类距离（默认 `cross_phylum`） |
-| `--thresholds YAML` | 校准过的阈值文件 |
+| `--min-rank RANK` | 最小分类距离，默认 `cross_phylum` |
+| `--thresholds TSV` | 按分类等级指定的[阈值表](configuration.zh.md) |
+| `--no-adapter-short-review` | 关闭默认的 28–49 bp 完全匹配候选输出 |
+| `--adapter-short-min BP` | 短候选下限，20–49 之间的整数，默认 28。仅在正式规则从 50 bp 起的 tiered 模式生效 |
+| `--adapter-junction-review` | 额外复核跨单个 0M 连接的短匹配，需要临时磁盘空间 |
 
-`min-rank` 可取 `cross_domain`、`cross_kingdom`、`cross_phylum`、`cross_class`、`cross_order`、`within_order`、`within_family`。后三个在校准集里没有阳性样本，未校准。
+`probe` 从 deconstruct VCF 构建等位序列探针。GX 筛查后可按探针追溯变异和携带样本。无参考路径时自动转用 `linear`。该模式对每个完整单倍体 FASTA 各运行一次 `run_gx`，先还原原始坐标，再拼接区间表。完成的 GX 报告可续用。发现可疑区间需人工复核，单倍体缺失或运行失败会报告失败。
 
-probe 模式：由 deconstruct VCF 构建变异探针 → `gx split-fasta | gx align` → `gx taxify` → 区间报告。merge 模式把每条完整单倍体作为一条序列交给 `run_gx`；它的状态上限是 `WARN`，因为短插入会被全基因组序列稀释、检出概率低得多。
-
-配置了 UniVec 库时，接头筛查会在 `graph.p.gfa` 上运行。
+默认仅报告跨域、跨界和跨门的远缘信号。近缘阈值证据有限。配置 UniVec 后对图节点独立筛查接头，短候选另表保存。用 `pgqc run --qc2-mode linear` 可在完整流程中指定线性模式。
 
 ## `pgqc qc3`
 

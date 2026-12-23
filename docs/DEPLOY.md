@@ -1,46 +1,50 @@
 # pgqc 服务器部署与测试说明
 
-本文档说明如何把 pgqc 装到国信项目的服务器上，并对接服务器 `data/` 目录里已有的数据库与环境完成测试。
+本文档说明如何在 Linux 服务器上安装 PGQC，配置已有数据库，并用真实工具验收示例。
 
-文档中的路径取自研究代码的 `common.sh`（`ROOT=/disk/gulin/guoxin`），与服务器实际布局一致。若路径不同，按 §2.3 改配置即可，代码本身不含任何服务器路径。
+下文以 `/srv/pgqc` 和 `/opt/fcs-gx/dist` 为例。请按实际目录修改配置。
 
 ---
 
 ## 0. 先读这两条
 
 1. **QC4 的基因组大小表必须是解压后的纯文本。** `qc45_genome_size_check.py` 用 `open()` 读，不认 `.gz`。NCBI 的 `species_genome_size.txt.gz` 列布局与它完全一致（6 列、`#` 开头表头），解压即可直接用。
-2. **QC2 的 FCS-GX 步骤在这台机器上会非常慢。** 现有记录显示该机受 locked-memory 限制，无法让 ~470 GiB 的 gx 库常驻内存，研究代码是先把 FASTA 送到另一台机器筛查再取回报告（`fcs_remote.sh`）。pgqc 没有这个远程分支：它在本地直接调 `gx`。**跑 QC2 前先读 §5.3。**
+2. **QC2 的耗时对 FCS-GX 数据库的缓存状态很敏感。** 首次读取大型数据库可能远比处理示例序列耗时。运行前请检查 §5.3 中的资源条件。
 
 ---
 
 ## 1. 安装
 
-### 1.1 复用现有 conda 环境
+### 1.1 在测试目录安装
 
-服务器已有一个环境 `guoxin`，内含 samtools、odgi、bcftools、sourmash、sylph、kmc。pgqc 只需要在这个环境里再装 Python 包本身：
+先激活已安装外部工具和 Python 依赖的环境。下例假设 Conda 环境名为 `pgqc`。在新建的可写测试目录中准备 `dist/` 和待测 wheel，以下命令只向测试目录安装包。
 
 ```bash
-conda activate guoxin
-cd /disk/gulin/guoxin/code            # 或任意工作目录
-git clone https://github.com/gugou-big/pgqc.git
-cd pgqc
-python -m pip install -e ".[all]"
+source ~/.bashrc
+conda activate pgqc
+python -c 'import yaml, numpy, pysam'
+python -m pip install --no-index --no-deps --target "$PWD/installed" ./dist/pgqc-*.whl
+export PYTHONPATH="$PWD/installed"
+export PATH="$PWD/installed/bin:$PATH"
+export PYTHONNOUSERSITE=1
+python -c 'import pgqc; print(pgqc.__file__)'
 ```
 
-`".[all]"` 会装 `PyYAML`、`numpy` 和 `pysam`。**`pysam` 不能省**：QC1 的变异评分与 QC2 的探针提取在脚本顶层 `import pysam`，缺了这两步会报 SKIPPED 而不是失败，但也就等于没跑。
-
-不要用系统 Python 装。pgqc 用 `sys.executable` 调子进程跑 `pgqc.scripts.*`，装在哪个解释器下，脚本就用哪个解释器。
+在其他环境可通过 `python -m pip install ".[all]"` 从源码安装。`pysam` 用于 QC1 变异评分和 QC2 探针提取。请确保 `python` 和 `pgqc` 对应同一解释器。
 
 ### 1.2 自检
 
 ```bash
-python -m pgqc --version        # 期望：pgqc 0.1.0
-pgqc --version                  # 控制台脚本同样可用
+python -m pgqc --version
+pgqc --version
 pgqc --help
-python -m pytest tests/ -q      # 期望：609 passed（本机无外部工具也能全过）
+pgqc-example --help
+pgqc-check-example --help
+# 若在测试目录中另备了 tests 副本
+python -m pytest tests/ -q
 ```
 
-`pytest` 全过说明包本身完好。**它不说明外部工具可用**——测试用合成夹具，不调 vg/gx；外部工具是否可用由 §2.2 与 §3 的实际运行来确认。
+单元测试使用合成数据。请按 §2.2 与 §3 验证当前环境中的外部工具和数据库。
 
 ### 1.3 不需要的东西
 
@@ -68,7 +72,7 @@ pgqc init --force        # 写出 pgqc-metadata.yaml 与 pgqc-config.yaml
 
 ```yaml
 tools:
-  vg: /disk/gulin/guoxin/code/vg-1-78
+  vg: /srv/pgqc/code/vg-1-78
   odgi: odgi
   sourmash: sourmash
   sylph: sylph
@@ -77,8 +81,8 @@ tools:
   kmc_tools: kmc_tools
   bgzip: bgzip
   tabix: tabix
-  gx: /home1/gulin/code/fcs-gx/dist/gx
-  run_gx: /home1/gulin/code/fcs-gx/dist/run_gx
+  gx: /opt/fcs-gx/dist/gx
+  run_gx: /opt/fcs-gx/dist/run_gx
 ```
 
 `tools:` 的值可以是命令名，也可以是绝对路径；缺工具的模块报 SKIPPED 并写明缺哪个，不会崩。
@@ -100,21 +104,20 @@ tools:
 
 | 配置键 | 服务器路径 | 用途 | 备注 |
 | :--- | :--- | :--- | :--- |
-| `databases.taxdump` | `/disk/gulin/guoxin/data/ncbi_taxonomy` | validate、QC1、QC2 | 需含 `nodes.dmp`/`names.dmp`/`division.dmp` |
-| `databases.sylph_gtdb` | `/disk/gulin/guoxin/data/gtdb-r232-c200-dbv2.syl2db` | QC1 | ~19 GB |
-| `databases.sylph_euk` | `/disk/gulin/guoxin/data/euk_db.syldb` | QC1 | |
+| `databases.taxdump` | `/srv/pgqc/data/ncbi_taxonomy` | validate、QC1、QC2 | 需含 `nodes.dmp`/`names.dmp`/`division.dmp` |
+| `databases.sylph_gtdb` | `/srv/pgqc/data/gtdb-r232-c200-dbv2.syl2db` | QC1 | ~19 GB |
+| `databases.sylph_euk` | `/srv/pgqc/data/euk_db.syldb` | QC1 | |
 | `databases.sylph_viral` | 留空 | QC1 | **默认关闭**：病毒丰度在查询内部归一化，人内源性逆转录病毒会盖过真实污染 |
-| `databases.fcs_gx` | `/disk/gulin/guoxin/data/all.gxi` | QC2 | 464 GiB，见 §5.3 |
-| `databases.univec` | `/disk/gulin/guoxin/data/univec_db/UniVec.fa` | QC2 | **填 FASTA，不要填已有的 `univec_k25.npz`**：pgqc 自己调 `vector_scan build` 建索引 |
+| `databases.fcs_gx` | `/srv/pgqc/data/all.gxi` | QC2 | 464 GiB，见 §5.3 |
+| `databases.univec` | `/srv/pgqc/data/univec_db/UniVec.fa` | QC2 | **填 FASTA，不要填已有的 `univec_k25.npz`**：pgqc 自己调 `vector_scan build` 建索引 |
 | `databases.genome_size` | 见下 | QC4 | 必须是解压后的纯文本 |
-| `qc1.taxonomy_gtdb` | `/disk/gulin/guoxin/data/species_db/gtdb-taxonomy.tsv` | QC1 | 缺了只能报基因组级命中，无法归到属/种 |
-| `qc1.taxonomy_euk` | `/disk/gulin/guoxin/data/species_db/euk/taxonomy.tsv` | QC1 | 同上 |
-| `qc1.taxonomy_viral` | `/disk/gulin/guoxin/data/species_db/viral/taxonomy.tsv` | QC1 | 同上 |
+| `qc1.taxonomy_gtdb` | `/srv/pgqc/data/species_db/gtdb-taxonomy.tsv` | QC1 | 缺了只能报基因组级命中，无法归到属/种 |
+| `qc1.taxonomy_euk` | `/srv/pgqc/data/species_db/euk/taxonomy.tsv` | QC1 | 同上 |
+| `qc1.taxonomy_viral` | `/srv/pgqc/data/species_db/viral/taxonomy.tsv` | QC1 | 同上 |
 
-QC4 的基因组大小表服务器上没有现成文件，从 NCBI 取（108 KB）：
+QC4 需提供已解压的大小表。优先复用已有文件。若缺少该表，可在可写目录下载并将路径写入配置。
 
 ```bash
-cd /disk/gulin/guoxin/data
 curl -fSL -O https://ftp.ncbi.nlm.nih.gov/genomes/ASSEMBLY_REPORTS/species_genome_size.txt.gz
 gunzip -k species_genome_size.txt.gz          # 必须解压，脚本不认 .gz
 ```
@@ -135,61 +138,55 @@ pgqc db check --config pgqc-config.yaml
 
 ---
 
-## 3. 测试一：示例数据（工具与数据库齐全时运行）
+## 3. 示例验收
 
-示例数据由 `data/example/make_example.py` 从**真实参考区间**切出（默认 CHM13 chr1 的 100 kb），因此需要完整工具链与真实数据库——**它不是用来在无工具环境下跑通的**。逐步骤的输入 / 参数 / 输出说明见 [`data/example/README.md`](../data/example/README.md)，此处只给部署视角的流程。
-
-```bash
-cd /disk/gulin/guoxin/code/pgqc
-
-python3 data/example/make_example.py \
-    --outdir    /disk/gulin/guoxin/result/example \
-    --reference /disk/gulin/guoxin/data/chm13_v2.0.fa \
-    --region    chr1:1000000-1100000 \
-    --data-dir  /disk/gulin/guoxin/data \
-    --variant   defective
-
-pgqc validate --metadata /disk/gulin/guoxin/result/example/metadata.yaml \
-              --config   /disk/gulin/guoxin/result/example/config.yaml \
-              --outdir   /disk/gulin/guoxin/result/example/out
-```
-
-生成的 `config.yaml` 已指向 §2.3 表里的真实数据库，**不要再用 `pgqc init` 生成的骨架去覆盖它**。其中只有两个值是示例专用，文件里已标注：
-
-- `databases.genome_size`：按 100 kb 切片定的范围。换成 NCBI 原表（人 2.7–3.4 Gb）则每个样本都会 FAIL——那是切片图的真实结果，不是缺陷。
-- `qc1.scaled`：默认 `30000` 需要 60 Mb 样本才有 2,000 个 hash，示例调低以让 sketch 有意义。
-
-整条流水线：
+在新测试目录中用 Bash 执行下面两组命令。干净对照应全部返回 0。带缺陷样例的预检应返回 1，完整运行应返回 2，两种样例的 `pgqc-check-example` 均应返回 0。错误码 3 或跳过 4 都需要查日志。
 
 ```bash
-pgqc run --metadata /disk/gulin/guoxin/result/example/metadata.yaml \
-         --config   /disk/gulin/guoxin/result/example/config.yaml \
-         --outdir   /disk/gulin/guoxin/result/example/out
+DATA=/srv/pgqc/data
+CODE=/srv/pgqc/code
+GX_DIST=/opt/fcs-gx/dist
+example_args=(--bundled --data-dir "$DATA" --code-dir "$CODE" --gx-dist "$GX_DIST")
+EX="$PWD/example_clean"
+pgqc-example "${example_args[@]}" --variant clean --outdir "$EX"
+common=(--metadata "$EX/metadata.yaml" --config "$EX/config.yaml" --outdir "$EX/out" --threads 4 --lang zh)
+pgqc validate "${common[@]}"
+pgqc run "${common[@]}"
+pgqc-check-example --variant clean --require-preflight --outdir "$EX/out"
 ```
-
-### 3.1 验收清单
-
-`PLANTED.tsv` 逐条列出植入的缺陷。**对照它检查报告**，不要凭印象判断：
-
-| 植入 | 位置 | 意在触发 |
-| :--- | :--- | :--- |
-| segment `8` 无 link 无 path | `graph.gfa` | `stats` 孤立节点 |
-| segment `7` 自环 | `graph.gfa` | `stats` 自环占比 |
-| 参考 FASTA 短 10% | `reference.fa` | `validate` 参考长度 |
-| `HG3#1#chr1` 仅 150 bp | `graph.gfa` | `qc5` 短序列 |
-| HG3 单倍体大小 150 bp | `metadata.yaml` | `qc4` 基因组大小 |
-| `HG1_h1.fa` 为两条等位基因拼接 | `HG1_h1.fa` | `qc3` 长度比 |
-
-某一步没报出对应缺陷，值得查：要么阈值抓不住它，要么那一步根本没跑。
-
-### 3.2 报告
 
 ```bash
-ls /disk/gulin/guoxin/result/example/out/report.html      # 聚合报告，自包含双语
-cat /disk/gulin/guoxin/result/example/out/summary.json    # 机器可读汇总
+EX="$PWD/example_defective"
+pgqc-example "${example_args[@]}" --variant defective --outdir "$EX"
+common=(--metadata "$EX/metadata.yaml" --config "$EX/config.yaml" --outdir "$EX/out" --threads 4 --lang zh)
+v=0
+pgqc validate "${common[@]}" || v=$?
+test "$v" = 1 || exit 1
+r=0
+pgqc run "${common[@]}" || r=$?
+test "$r" = 2 || exit 1
+pgqc-check-example --variant defective --require-preflight --outdir "$EX/out"
 ```
 
-打开 `report.html` 请**实际点一次**语言切换按钮和表格分页器。这两处只做过静态审查（标签闭合、零外部引用、零残留占位符、选择器与标记一致），**没有在浏览器里跑过**。
+使用生成器写出的 `config.yaml`。小示例使用适合 100 kb 区间的大小表，`prepare.sketch_scaled` 和 `qc1.scaled` 均为 25。该区间等价于 `samtools faidx REF chr1:1000000-1099999`。`external.fa` 是未编辑的对照切片，正式研究应另备独立参考。
+
+### 3.1 核对植入与检出
+
+| 植入 | 预期观察 |
+| :--- | :--- |
+| 节点 8 无连接、无路径 | `stats` 孤立节点 |
+| 节点 9 自环 | `stats` 自环比例 |
+| 参考 FASTA 少 10% | `validate` 长度告警及 `qc1` 参考路径不一致 |
+| `HG3#1#short` 长 150 bp | `qc5` 短序列 |
+| HG3 总长度约为对照的 75% | `qc4` 基因组大小 |
+| `HG1_h1.fa` 包含两套等位序列 | `qc3` 长度比提示 |
+| `HG2#2` 路径经节点 10 插入 35 kb | `qc1` 包含度下降及 `qc2` 外源片段 |
+
+`PLANTED.tsv` 记录实际植入。小样本可能无法定属。若需额外验收 Sylph，请新建目录，将 `--bundled` 改为 `--reference "$DATA/chm13_v2.0.fa" --region chr1:1000000-4000000 --foreign "$DATA/contam_multi_species_chroms.fa" --foreign-length 1000000`，并给验收命令增加 `--require-genus Escherichia`。
+
+### 3.2 结果
+
+查看 `$EX/out/report.html`、`$EX/out/summary.json` 及 `$EX/out/logs/`。报告支持总览、分步问题、状态筛选、中英文切换和离线查看。QC2 报告中的 UniVec 相似性提示需要结合原始位置核查。
 
 ---
 
@@ -207,14 +204,14 @@ species:
   taxid: 9606
 
 graph:
-  file: /disk/gulin/guoxin/data/hprc-v1.1-mc-chm13.gfa
+  file: /srv/pgqc/data/hprc-v1.1-mc-chm13.gfa
   file_format: gfa
   path_lines: W            # minigraph-cactus 1.1 用 W 行；按实际文件改
   build_method: minigraph-cactus
   build_version: "1.1"
   reference:
     name: CHM13
-    fasta: /disk/gulin/guoxin/data/chm13_v2.0.fa
+    fasta: /srv/pgqc/data/chm13_v2.0.fa
 
 naming:
   scheme: pansn            # SAMPLE#HAP#CONTIG，参考为 HAP 0
@@ -241,10 +238,10 @@ excluded:
 
 ```yaml
 qc1:
-  reference_fasta: /disk/gulin/guoxin/data/GRCh38.fa   # 或其他外部人参考
+  reference_fasta: /srv/pgqc/data/GRCh38.fa   # 或其他外部人参考
 ```
 
-用图自身的参考做 containment 是循环论证，结果恒为 ~1.0，什么也检不出来。留空则该步报 NA（不是 PASS）。多个组装用空格分隔，哈希会合并成一个参考集。
+使用独立的目标物种参考可以降低同源输入带来的偏差。多个组装建议使用 YAML 列表，例如 `reference_fasta: [ref1.fa, "ref 2.fa"]`。
 
 ### 4.3 先只跑不需要重资源的部分
 
@@ -274,21 +271,19 @@ pgqc report --outdir out            # 纯读盘，不做 QC
 
 | 码 | 含义 |
 | :--- | :--- |
-| 0 | 全部 PASS（或 NA） |
-| 1 | 至少一个 WARN，无 FAIL |
-| 2 | 至少一个 FAIL |
-| 3 | 运行本身出错（输入缺失、工具崩溃） |
-| 4 | 全部检查 SKIPPED / NA |
-
-状态只有五个：PASS / WARN / FAIL / SKIPPED / NA。
+| 0 | 至少一项 `PASS`，其余为 `PASS` 或 `NA` |
+| 1 | 有 `WARN`，无 `FAIL` |
+| 2 | 有 `FAIL`，含模块内记录的工具故障或崩溃 |
+| 3 | 启动失败，例如元信息无法解析或配置错误 |
+| 4 | 无警告或失败，但有 `SKIPPED`、全为 `NA` 或无结果 |
 
 ---
 
 ## 5. 已知限制
 
-### 5.1 `pgqc run` 遇 FAIL 会停下
+### 5.1 停止与继续
 
-某个 QC 模块 FAIL 后，后续 QC 模块不再执行，但**报告仍会写**，未跑的模块显示为「未运行」。这是有意的：让运行结果看起来不完整，而不是静默半成品。
+默认情况下，一项质控 `FAIL` 后继续执行后面的独立模块。使用 `--stop-on-fail` 可在首个质控失败后停止。工具执行出错时应先检查日志并确认各模块的实际运行状态。
 
 ### 5.2 `pgqc util` 三个子动作未实现
 
@@ -296,41 +291,39 @@ pgqc report --outdir out            # 纯读盘，不做 QC
 
 ### 5.3 QC2 与 FCS-GX 数据库常驻
 
-pgqc 在本地直接调 `gx split-fasta | gx align` 和 `gx taxify`（probe 模式）或 `run_gx`（merge 模式），**没有研究代码里「送另一台机器筛再取回」的远程分支**。
+PGQC 在当前计算节点调用 `gx split-fasta | gx align` 和 `gx taxify`（probe 模式），或为每个单倍体单独调用 `run_gx`（linear 模式）。
 
-FCS-GX 只有在整个库（~470 GiB）常驻内存时才快，否则可慢到 ~10000 倍。现有记录显示这台机器受 locked-memory 限制做不到常驻，研究代码因此把 FASTA 送走。跑之前先确认：
+数据库体积随版本变化。示例数据库的 `.gxi` 和 `.gxs` 合计约 464 GiB。可用内存充足时，磁盘缺页仍可能拖慢运行。Linux 下可用以下命令检查。
 
 ```bash
 awk '/MemAvailable/ {printf "%d GiB\n", $2/1048576}' /proc/meminfo
+du -h /srv/pgqc/data/all.gxi /srv/pgqc/data/all.gxs
+# fincore 的 RES 和 SIZE 分别为已缓存的数据量和文件大小
+fincore /srv/pgqc/data/all.gxi /srv/pgqc/data/all.gxs
 ```
 
-可用内存明显低于库体积时，不要在本地跑 QC2；先跑 §4.3 的其余模块，QC2 另行安排。
+如果节点资源紧张，可先按 §4.3 运行其他模块。比较两种模式的耗时时，请记录缓存状态、线程数、查询碱基数和建图时间。输入量之比不能直接换算为加速倍数。
 
 ### 5.4 rGFA 需要外部预处理
 
 rGFA 没有 P/W 行，pgqc 会从 rank-0 backbone 重建参考路径。要拿到带 W 行的 GFA，需在外部先跑 `minigraph -cxasm --vc` 加 `gfa-to-tabix from-gaf`，再用 `pgqc prepare --rgfa-walks <GFA>` 传入。
 
-### 5.5 许可证未决
+### 5.5 许可证
 
-`pyproject.toml` 的 `license` 仍是 `TBD`。fcs-gx、vg、odgi、sylph、sourmash、kmc 的许可证与 pgqc 的兼容性尚未逐个核查（阶段 8 待办）。对外分发前必须先解决。
+项目许可证仍待维护者确定。依赖审计见 [LICENSES.md](LICENSES.md)。分发前请复核外部程序、数据库与示例数据的使用条款。
 
 ---
 
-## 6. 反馈什么给我
+## 6. 复核证据
 
-服务器跑完后，请把这些发回，我据此判断哪些是代码问题、哪些是示例设计问题：
-
-1. `pgqc validate` 的完整输出（尤其 `E_DB_MISSING` 与 `VALIDATE.DB.*` 各行）；
-2. 示例 defective 变体的 `out/summary.json`，对照 `PLANTED.tsv` 逐条标注「报了 / 没报 / 报成别的」；
-3. `out/logs/` 下任何 `*.cmd.log` 的尾部（工具失败的原始信息在这里）；
-4. `report.html` 的截图，尤其是语言切换与分页是否正常。
+请保存命令及版本、生成配置、`PLANTED.tsv`、验收 JSON、退出码、模块级 `summary.json`、`logs/*.run.json` 和工具日志。对外共享前请移除本地文件路径与敏感标识。
 
 ---
 
 ## 附：服务器路径速查
 
 ```
-/disk/gulin/guoxin/
+/srv/pgqc/
 ├── code/                    研究代码 + vg-1-78/
 ├── data/
 │   ├── hprc-v1.1-mc-chm13.gfa
@@ -347,8 +340,8 @@ rGFA 没有 P/W 行，pgqc 会从 rank-0 backbone 重建参考路径。要拿到
 │   │   ├── UniVec.fa                ← 配置填这个
 │   │   ├── UniVec_Core.fa
 │   │   └── univec_k25.npz           ← 不要填这个
-│   └── species_genome_size.txt      ← 需自行下载解压
+│   └── species_genome_size.txt      ← 使用纯文本
 └── result/
 
-/home1/gulin/code/fcs-gx/dist/       gx、run_gx
+/opt/fcs-gx/dist/       gx、run_gx
 ```

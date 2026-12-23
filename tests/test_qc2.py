@@ -95,22 +95,32 @@ def _codes(res):
 
 # ── mode gate (design D6) ───────────────────────────────────────────────────
 
-def test_merge_request_with_a_reference_path_is_refused(tmp_path):
+def test_explicit_linear_with_reference_keeps_the_same_metadata(tmp_path):
     md, out = _project(tmp_path, vcf=True)
-    res = Q2.run(_args(md, out), _cfg(mode="merge"), None, None)
-    assert "E_MERGE_MODE_REQUIRES_NO_REFERENCE" in _codes(res)
-    assert res.status == Status.FAIL
-    # the refusal is final: no probe / gx / adapter step ran
-    assert not any(f.reason_code == "NA_UNIVEC" for f in res.findings)
+    res = Q2.run(_args(md, out), _cfg(mode="linear"), None, None)
+    assert res.metrics["mode"] == "linear"
+    assert any(f.check_id == "QC2.LINEAR" for f in res.findings)
+    assert not any(f.check_id == "QC2.PROBES" for f in res.findings)
 
 
-def test_no_reference_path_falls_back_to_merge_with_a_warning(tmp_path):
+def test_no_reference_path_falls_back_to_linear_with_a_warning(tmp_path):
     md, out = _project(tmp_path, meta=META_NO_REF, ref_fasta=None)
     res = Q2.run(_args(md, out), _cfg(), None, None)
     assert "W_LOW_SENSITIVITY_MODE" in _codes(res)
-    assert res.metrics["mode"] == "merge"
-    # merge cannot pass
+    assert res.metrics["mode"] == "linear"
+    # linear cannot pass
     assert res.status != Status.PASS
+
+
+def test_merge_is_a_deprecated_linear_alias(tmp_path):
+    md, out = _project(tmp_path, meta=META_NO_REF, ref_fasta=None)
+    findings = []
+    mode = Q2._decide_mode(
+        __import__("pgqc.metadata", fromlist=["load"]).load(md),
+        {"mode": "merge"}, findings, "en")
+    assert mode == "linear"
+    assert findings[0].status == Status.WARN
+    assert "deprecated" in findings[0].message
 
 
 def test_probe_mode_is_the_default_with_a_reference(tmp_path):
@@ -240,13 +250,14 @@ def test_a_hit_becomes_a_fail_with_the_interval_detail(tmp_path):
     assert "Mus musculus" in (f.message or "")
 
 
-def test_merge_mode_hits_are_capped_at_warn(tmp_path):
+def test_linear_mode_hits_are_capped_at_warn(tmp_path):
     p = _samples_tsv(tmp_path, [
         ("HG1", "chr10", "100", "200", "100", "10090", "Mus musculus", "3"),
     ])
     findings = []
-    Q2._collect_intervals(p, "cross_phylum", findings, "en", merge_mode=True)
+    Q2._collect_intervals(p, "cross_phylum", findings, "en", linear_mode=True)
     assert findings[0].status == Status.WARN
+    assert findings[0].reason_code == "W_LINEAR_INTERVAL"
 
 
 # ── helpers ─────────────────────────────────────────────────────────────────
@@ -306,13 +317,162 @@ def test_adapter_screen_without_prepare_gfa_skips(tmp_path):
                for f in res.findings)
 
 
-# ── merge mode without any sequence ─────────────────────────────────────────
+# ── linear mode without any sequence ─────────────────────────────────────────
 
-def test_merge_mode_without_haplotype_sequence_skips(tmp_path):
+def test_linear_mode_without_haplotype_sequence_skips(tmp_path):
     md, out = _project(tmp_path, meta=META_NO_REF, ref_fasta=None)
     res = Q2.run(_args(md, out), _cfg(), None, None)
-    assert any(f.check_id == "QC2.MERGE" and f.status == Status.SKIPPED
+    assert any(f.check_id == "QC2.LINEAR" and f.status == Status.SKIPPED
                for f in res.findings)
+
+
+ACTION_HEADER = ('##[["FCS genome report", 2, 1], {}]\n'
+                 '#seq_id\tstart_pos\tend_pos\tseq_len\taction\tdiv\tagg_cont_cov\ttop_tax_name\trules\n')
+
+
+def _linear_fixture(tmp_path):
+    md_path, out = _project(tmp_path, meta=META_NO_REF, ref_fasta=None)
+    hap_dir = tmp_path / "haplotypes"
+    hap_dir.mkdir()
+    products = {"graph.p.gfa": {"path": os.path.join(str(tmp_path), "g.gfa")}}
+    for hap, contig in (("1", "ctg_one"), ("2", "ctg_two")):
+        stem = f"HG1_h{hap}"
+        fa = hap_dir / f"{stem}.fa"
+        fa.write_text(f">{contig}\nACGTACGTACGT\n", encoding="utf-8")
+        products[f"haplotypes/{stem}.fa"] = {"path": str(fa)}
+    with open(os.path.join(out, "prepare", "prepare_manifest.json"),
+              "w", encoding="utf-8") as fh:
+        json.dump({"products": products}, fh)
+    db = tmp_path / "fcs.gxi"
+    db.write_bytes(b"gx-db-placeholder")
+    cfg = _cfg(gx_division="anml:primates")
+    cfg["databases"]["fcs_gx"] = str(db)
+    return md_path, out, cfg
+
+
+def test_linear_runs_each_haplotype_separately_and_maps_coordinates(tmp_path, monkeypatch):
+    md_path, out, cfg = _linear_fixture(tmp_path)
+    monkeypatch.setattr(Q2, "_missing", lambda tools, *roles: [])
+    calls = []
+    real_run = Q2.runner.run
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] != cfg["tools"]["run_gx"]:
+            return real_run(cmd, **kwargs)
+        calls.append(list(cmd))
+        fasta = cmd[cmd.index("--fasta") + 1]
+        with open(fasta, encoding="ascii") as fh:
+            gx_id = fh.readline().strip()[1:]
+        out_dir = cmd[cmd.index("--out-dir") + 1]
+        report = os.path.join(out_dir, "all.fcs_gx_report.txt")
+        with open(report, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(ACTION_HEADER + f"{gx_id}\t3\t7\t12\tFIX\n")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(Q2.runner, "run", fake_run)
+    from pgqc.metadata import load as load_metadata
+    findings = []
+    stats = Q2._run_linear(
+        load_metadata(md_path), cfg, out, os.path.join(out, "qc2"),
+        os.path.join(out, "logs"), Q2._tools(cfg), findings, "en")
+
+    assert len(calls) == 2
+    assert [os.path.basename(c[c.index("--fasta") + 1]) for c in calls] == [
+        "HG1_h1.fa", "HG1_h2.fa"]
+    assert stats == {"haplotypes": 2, "completed": 2, "failed": 0, "intervals": 2, "reused": 0}
+    table = os.path.join(out, "qc2", "linear_intervals.tsv")
+    header, rows = Q2.S.read_tsv(table)
+    assert header == ["sample_id", "contig", "start", "end"]
+    assert {(r["sample_id"], r["contig"], r["start"], r["end"]) for r in rows} == {
+        ("HG1_h1", "ctg_one", "3", "7"),
+        ("HG1_h2", "ctg_two", "3", "7"),
+    }
+    assert all(f.reason_code == "W_LINEAR_INTERVAL" for f in findings)
+
+    def again(resume=True):
+        return Q2._run_linear(load_metadata(md_path), cfg, out, os.path.join(out, "qc2"),
+                              os.path.join(out, "logs"), Q2._tools(cfg), [], "en",
+                              resume=resume)
+
+    assert again()["reused"] == 2
+    assert len(calls) == 2
+    (tmp_path / "haplotypes" / "HG1_h1.fa").write_text(">ctg_one\nTCGTACGTACGT\n")
+    assert again()["reused"] == 1
+    assert len(calls) == 3
+    assert "HG1_h1.fa" in calls[-1][calls[-1].index("--fasta") + 1]
+    damaged = os.path.join(out, "qc2", "gx_linear", "HG1_h2", "all.fcs_gx_report.txt")
+    with open(damaged, "w") as handle:
+        handle.write(ACTION_HEADER)
+    assert again()["reused"] == 1
+    assert "HG1_h2.fa" in calls[-1][calls[-1].index("--fasta") + 1]
+    assert again(resume=False)["reused"] == 0
+    assert len(calls) == 6
+
+
+def test_linear_publication_with_restricted_renames(tmp_path, monkeypatch):
+    import errno
+    from pathlib import Path
+    from pgqc.modules import _linear
+
+    work = tmp_path / "work"
+    work.mkdir()
+    src = work / "result.tsv"
+    dst = tmp_path / src.name
+    src.write_text("complete")
+    dst.write_text("old")
+    original_replace = Path.replace
+
+    def local_only(path, target):
+        if path.parent != target.parent:
+            raise OSError(errno.EXDEV, "cross-directory rename denied")
+        return original_replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", local_only)
+    _linear._publish(src, dst)
+    assert dst.read_text() == "complete"
+
+    def interrupted(source, target):
+        target.write_text("partial")
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(_linear.shutil, "copyfile", interrupted)
+    with pytest.raises(OSError, match="disk full"):
+        _linear._publish(src, dst)
+    assert dst.read_text() == "complete"
+    assert not list(tmp_path.glob(".pending-*"))
+
+
+def test_linear_partial_failure_does_not_claim_a_negative_result(tmp_path, monkeypatch):
+    md_path, out, cfg = _linear_fixture(tmp_path)
+    monkeypatch.setattr(Q2, "_missing", lambda tools, *roles: [])
+    calls = 0
+    real_run = Q2.runner.run
+
+    def fake_run(cmd, **kwargs):
+        nonlocal calls
+        if cmd[0] != cfg["tools"]["run_gx"]:
+            return real_run(cmd, **kwargs)
+        calls += 1
+        if calls == 2:
+            raise Q2.runner.ToolError("second haplotype failed")
+        fasta = cmd[cmd.index("--fasta") + 1]
+        with open(fasta, encoding="ascii") as fh:
+            gx_id = fh.readline().strip()[1:]
+        out_dir = cmd[cmd.index("--out-dir") + 1]
+        with open(os.path.join(out_dir, "all.fcs_gx_report.txt"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(ACTION_HEADER + f"{gx_id}\t1\t2\t12\tINFO\n")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(Q2.runner, "run", fake_run)
+    from pgqc.metadata import load as load_metadata
+    findings = []
+    stats = Q2._run_linear(
+        load_metadata(md_path), cfg, out, os.path.join(out, "qc2"),
+        os.path.join(out, "logs"), Q2._tools(cfg), findings, "en")
+    assert stats == {"haplotypes": 2, "completed": 1, "failed": 1, "intervals": 0, "reused": 0}
+    assert any("incomplete" in (f.message or "") for f in findings)
+    assert not any(f.reason_code == "W_LOW_SENSITIVITY_MODE" for f in findings)
 
 
 # ── registration ────────────────────────────────────────────────────────────
@@ -322,12 +482,11 @@ def test_qc2_is_registered():
     assert "qc2" in registry
 
 
-def test_merge_guard_ignores_an_explicit_reference_name(tmp_path):
-    """The guard keys on the declared reference name, not on the file existing."""
+def test_legacy_merge_with_a_reference_runs_linear(tmp_path):
     md, out = _project(tmp_path, vcf=True)
-    os.remove(os.path.join(str(tmp_path), "ref.fa"))
     res = Q2.run(_args(md, out), _cfg(mode="merge"), None, None)
-    assert "E_MERGE_MODE_REQUIRES_NO_REFERENCE" in _codes(res)
+    assert res.metrics["mode"] == "linear"
+    assert any("deprecated" in (f.message or "") for f in res.findings)
 
 
 # ── gx_division derived from the species ────────────────────────────────────

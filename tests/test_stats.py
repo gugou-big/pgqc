@@ -823,9 +823,11 @@ def test_walks_missing_file_is_a_fail_not_a_crash(tmp_path):
     assert any(f.status == Status.FAIL for f in found)
 
 
-def test_prepare_is_wired_and_skips_what_it_cannot_run(tmp_path):
+def test_prepare_is_wired_and_skips_what_it_cannot_run(tmp_path, monkeypatch):
     # prepare needs vg/odgi/sourmash.  Their absence must be reported as SKIPPED
     # with the reason -- not a crash, and not a pass.
+    from pgqc import runner
+    monkeypatch.setattr(runner, "which", lambda _name: None)
     md = _project(tmp_path)
     out = os.path.join(str(tmp_path), "cli_out4")
     code = cli.main(["prepare", "--metadata", md, "--outdir", out])

@@ -28,6 +28,18 @@ so a failure's actual message is still there after a long run. When a tool
 fails, its declared outputs are **deleted**, so a later "output exists, skip"
 check cannot mistake a truncated file for a finished one.
 
+## Interpreting QC2 locations
+
+In probe mode, `qc2/samples.tsv` contains merged projections anchored to the reference. Large insertions can project beyond the reference or overlap a different allele. Use `qc2/clusters.tsv` to identify the actual probe, carrier and 1-based inclusive hit. In `qc2/probes.meta.tsv.gz` the within-probe variant interval is zero-based with an exclusive end. Before editing, verify the exact sequence on the original haplotype. In linear mode, `qc2/gx_sequences.tsv` maps GX identifiers back to haplotypes and contigs, while each individual GX report remains under `qc2/gx_linear/<haplotype>/`.
+
+### Linear results and adapter candidates
+
+`qc2/linear_status.tsv` lists each completed, reused or failed haplotype. `qc2/linear_intervals.tsv` uses original haplotype and contig identifiers and 1-based inclusive coordinates. Check the status table before interpreting an empty interval file.
+
+`qc2/adapter_hits.tsv` contains the formal matches. Short exact matches of 28–49 bp appear in `adapter_short_candidates.tsv` by default. The optional link scan writes `adapter_junction_candidates.tsv`. All adapter coordinates are zero-based and half-open on the original forward segments. Candidates leave the verdict unchanged. Check an unspiked reference and path support. Junction review spans only a single explicit 0M link and cannot identify carriers by itself.
+
+For a known short adapter, set `--adapter-short-min` to 25 or 20 and run a matched unspiked control against the same database. Shorter matches occur more frequently in host sequence. The formal tiers use the observed alignment length and identity, tolerate substitutions, and use ungapped extension.
+
 ## Statuses
 
 Five, and only five:
@@ -44,17 +56,17 @@ Five, and only five:
 having `SKIPPED` and `NA` as distinct statuses rather than folding them into
 `PASS`.
 
-Severity, worst first: `FAIL` > `WARN` > `PASS` > `SKIPPED` > `NA`.
+The display order is `FAIL`, `WARN`, `SKIPPED`, `NA`, `PASS`. The verdict ignores `NA` if any applicable checks exist.
 
 ## Exit codes
 
 | code | meaning |
 | :--- | :--- |
-| 0 | everything `PASS` (or `NA`) |
-| 1 | at least one `WARN`, no `FAIL` |
-| 2 | at least one `FAIL` |
-| 3 | the run itself broke (missing input, tool crash) |
-| 4 | every check `SKIPPED` / `NA` |
+| 0 | At least one `PASS` and all other checks `PASS` or `NA` |
+| 1 | At least one `WARN` and no `FAIL` |
+| 2 | At least one `FAIL`, including tool failures or crashes recorded by a module |
+| 3 | Startup error such as invalid metadata or configuration |
+| 4 | No `WARN` or `FAIL` and at least one `SKIPPED`, only `NA` or no results |
 
 ## A finding
 
@@ -136,9 +148,15 @@ connection.
 
 ## Resuming
 
-`--resume` (the default) reuses a module only when its **status, parameter hash
-and result file all still agree**. Changing a parameter invalidates that module
-and everything downstream of it. A module that crashed is recorded as `failed`,
-not `done`, so a resume re-runs it.
+`--resume` checks module status, settings, the summary and required outputs.
+Input stamps use paths, sizes and modification times. Use `--force` if replacing
+a file while preserving its size and timestamp or upgrading a tool at the same
+path. Running prepare again invalidates downstream checks. Crashed and incomplete
+steps are retried on resume.
+
+After `--skip`, `--until` or `--stop-on-fail`, regenerating the report keeps
+excluded results from older runs out of the summary. Regenerate the relevant
+module to include it again. Rerun `pgqc validate` after changing the graph or
+metadata. The command excludes a preflight it can identify as stale.
 
 `--force` recomputes everything, ignoring the checkpoint.

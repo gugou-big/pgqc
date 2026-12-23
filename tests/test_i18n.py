@@ -162,7 +162,7 @@ def test_placeholder_sets_match_across_languages():
 
 
 def test_only_known_placeholders_are_used():
-    allowed = {"observed", "threshold", "sample", "detail"}
+    allowed = {"observed", "threshold", "sample", "detail", "contig"}
     token = re.compile(r"\{(\w+)\}")
     for lang in i18n.LANGUAGES:
         for code in _codes(lang):

@@ -4,10 +4,12 @@ Every check in pgqc emits a :class:`Finding` carrying one of five statuses.
 The status set is deliberately closed: a database ingestion pipeline has to be
 able to branch on it without parsing prose.
 
-Severity ordering (worst first) drives both the exit code and the ordering of
-the "problems" list at the top of the aggregate report::
+Severity ordering (worst first) is used for sorting::
 
-    FAIL > ERROR > WARN > SKIPPED > NA > PASS
+    FAIL > WARN > SKIPPED > NA > PASS
+
+The verdict ignores NA when applicable checks exist. A failed execution
+uses EXIT_ERROR separately from the five finding statuses.
 """
 
 from __future__ import annotations
@@ -41,11 +43,11 @@ SEVERITY: Dict[Status, int] = {
 }
 
 #: Process exit codes, as specified in the design.
-EXIT_OK = 0        # everything PASS (or NA)
+EXIT_OK = 0        # at least one PASS and the remaining checks PASS or NA
 EXIT_WARN = 1      # at least one WARN, no FAIL
 EXIT_FAIL = 2      # at least one FAIL
 EXIT_ERROR = 3     # the run itself broke (missing input, tool crash)
-EXIT_SKIP = 4      # every check was SKIPPED / NA
+EXIT_SKIP = 4      # incomplete or no applicable checks, no FAIL or WARN
 
 
 def worst(statuses: Iterable[Status]) -> Status:
@@ -57,12 +59,18 @@ def worst(statuses: Iterable[Status]) -> Status:
     return worst_seen
 
 
-def exit_code(statuses: Iterable[Status]) -> int:
-    """Map a set of statuses to the process exit code."""
+def verdict(statuses: Iterable[Status]) -> Status:
+    """Summarise applicable checks while keeping an incomplete run visible."""
     seen = list(statuses)
     if not seen:
-        return EXIT_SKIP
-    w = worst(seen)
+        return Status.SKIPPED
+    applicable = [s for s in seen if s != Status.NA]
+    return worst(applicable) if applicable else Status.NA
+
+
+def exit_code(statuses: Iterable[Status]) -> int:
+    """Map a set of statuses to the process exit code."""
+    w = verdict(statuses)
     if w is Status.FAIL:
         return EXIT_FAIL
     if w is Status.WARN:
@@ -145,7 +153,7 @@ class ModuleResult:
 
     @property
     def status(self) -> Status:
-        return worst(f.status for f in self.findings)
+        return verdict(f.status for f in self.findings)
 
     def counts(self) -> Dict[str, int]:
         out = {s.value: 0 for s in Status}
@@ -183,7 +191,7 @@ def aggregate(results: Iterable[ModuleResult]) -> Dict[str, Any]:
     """Combine module results into the top-level summary payload."""
     rs = list(results)
     findings = [f for r in rs for f in r.findings]
-    overall = worst(f.status for f in findings)
+    overall = verdict(f.status for f in findings)
     problems = sorted(
         (f for f in findings if f.status in (Status.FAIL, Status.WARN)),
         key=lambda f: (SEVERITY[f.status], f.check_id),

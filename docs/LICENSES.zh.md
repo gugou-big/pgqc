@@ -4,11 +4,11 @@
 
 ## pgqc 如何使用依赖
 
-这比许可证列表本身更重要：**这些 pgqc 一个都不分发。** 它是一个把外部工具作为**子进程**运行的 Python 包（`pgqc/runner.py` 调用 `subprocess.run`），只 import 两个 Python 库。
+PGQC 通过 `pgqc/runner.py` 调用外部工具。wheel 声明了 Python 依赖，由 pip 单独安装。
 
 | 依赖 | pgqc 如何使用 | 是否在 wheel 里 |
 | :--- | :--- | :--- |
-| `PyYAML`、`numpy` | `import` | 是——声明的运行时依赖 |
+| `PyYAML`、`numpy` | `import` | 否，必需运行时依赖 |
 | `pysam` | `import`（可选 extra） | 否——由用户安装 |
 | `vg`、`odgi`、`sourmash`、`sylph`、`samtools`、`kmc`、`kmc_tools`、`bgzip`、`tabix`、`gx`、`run_gx` | **仅子进程** | 否——须在 `PATH` 上，或在 `tools:` 中指明 |
 

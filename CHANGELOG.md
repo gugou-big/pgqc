@@ -4,16 +4,65 @@ All notable changes to pgqc are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
-**No release has been cut yet.** Everything below is unreleased and sits on
-`main`; the version in `pyproject.toml` is still `0.1.0`. The `0.1.0` section
-describes what the first release will contain.
+## [0.2.0] — 2026-12-23
 
-## [0.1.0] — unreleased
+### Migration
 
-The first release: a command-line package that runs the pangenome QC pipeline
-end to end and writes a report.
+- Choose `pgqc qc2 --mode linear` or `pgqc run --qc2-mode linear` to screen
+  one FASTA per haplotype, with or without a reference path. Existing
+  `merge` configurations switch to the same procedure and emit a warning.
+  Use a fresh output directory when comparing with a pooled run.
+- QC1 now uses `--min-count-correct 1` for eukaryotic Sylph profiles.
+  Use `--sylph-min-count-correct 3` to reproduce the stricter count gate.
+  GTDB and viral profiles keep their native settings.
+- QC1 sums distinct reference genomes within each database, deduplicates
+  repeated rows and excludes target hits before ranking. Recognized names
+  can resolve GTDB placeholders. The original top taxon remains available.
+  Only profiles completed in the current run enter the ranking.
 
 ### Added
+
+- `pgqc-example --bundled` generates clean and defective inputs without a
+  reference download. Full QC still needs external programs and databases.
+- Exact 28–49 bp UniVec candidates are separated from the three formal
+  length and identity tiers. `--adapter-short-min` adjusts the candidate
+  floor between 20 and 49 bp. Optional `--adapter-junction-review` checks
+  matches spanning one explicit 0M GFA link. Neither changes the verdict.
+- Installed commands `pgqc-example` and `pgqc-check-example` to generate
+  and verify real-tool runs. The example uses matched sketch scales and
+  separates the topology defect from the inserted allele.
+- Bilingual HTML report with step navigation, search, status filters,
+  print support and bundled offline styles and scripts.
+- Optional `min_hit_coverage` column for separate hit and report coverage
+  fractions. Threshold tables are checked before starting the GX workflow.
+
+### Fixed
+
+- Replace the QC2 whole-haplotype merge fallback with `linear` screening,
+  running FCS-GX once per haplotype FASTA and preserving per-contig coordinates.
+  Keep `merge` temporarily as a deprecated alias. A partial linear run no longer
+  appears as a negative result.
+- Correct QC2 empty-report handling and add regression checks for independent
+  per-haplotype runs and their sequence-to-contig map.
+- Decompress probe input before streaming it to FCS-GX and propagate
+  pipeline errors. Use the requested thread count and true variant bounds.
+- Respect modified input files and threshold tables on resume. Preserve
+  previous verdicts and retry incomplete tool runs.
+- Keep haplotypes and contigs separate when extracting GX action intervals.
+  Label projected locations and retain the probe coordinates in `clusters.tsv`.
+- Exclude earlier module results from partial runs and invalidate cached
+  checks after a new prepare. Validate required GX table headers.
+- Preserve each probe origin even when identical sequences occur at different
+  loci. Reject duplicated metadata IDs and retain scaffold names with underscores.
+  Regenerate old probe and GX files if they contain repeated IDs.
+- Resolve a single taxon in preflight without repeated lineage scans. Read the
+  build revision from the FCS-GX help banner.
+- Keep prior exclusions on report regeneration, ignore preflights for different
+  input files and recheck incomplete or malformed summaries on resume.
+- Keep all NA findings visible and return zero for otherwise passing runs.
+  An empty, entirely inapplicable or skipped run still returns four.
+
+### Components
 
 **Pipeline**
 
@@ -28,8 +77,8 @@ end to end and writes a report.
   and path coverage.
 - `pgqc qc1` — species identity: reference check, VCF allele score, containment
   against an **external** assembly, and sylph identification of flagged samples.
-- `pgqc qc2` — foreign contamination: FCS-GX probe pipeline, merge fallback for
-  reference-free graphs, and an optional UniVec adapter/vector scan.
+- `pgqc qc2` — foreign contamination: FCS-GX probe pipeline, per-haplotype
+  linear fallback for reference-free graphs, and an optional UniVec adapter/vector scan.
 - `pgqc qc3` — graph vs assembly consistency: length-ratio gate, sourmash/KMC
   scoring, mismatch localisation.
 - `pgqc qc4` — per-sample haploid genome size against a species table.

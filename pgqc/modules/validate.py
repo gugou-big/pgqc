@@ -455,10 +455,8 @@ def check_reference_fasta(md: Metadata, idx: Optional[PathIndex], info: Any,
         out.append(_f("VALIDATE.REFERENCE.LENGTH", Status.WARN,
                       "W_REFERENCE_LENGTH_MISMATCH", lang,
                       observed=graph_bp, threshold=fasta_bp,
-                      detail=f"{source} total {graph_bp:,} bp "
-                             f"but {os.path.basename(path)} records {fasta_bp:,} bp "
-                             f"({100.0 * abs(graph_bp - fasta_bp) / fasta_bp:.2f}% "
-                             f"apart, tolerance {tol * 100:.0f}%)"))
+                      detail=f"{os.path.basename(path)} · "
+                             f"Δ {abs(graph_bp - fasta_bp) / fasta_bp:.2%} > {tol:.0%}"))
     else:
         out.append(Finding(
             check_id="VALIDATE.REFERENCE.LENGTH", status=Status.PASS, reason_code="",

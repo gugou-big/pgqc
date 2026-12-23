@@ -106,7 +106,8 @@ export PGQC_DATABASES_TAXDUMP=/data/ncbi_taxonomy
 | `exclude_domain` | `Archaea` | 从排序中剔除 |
 | `keep_uncultured` | `false` | 是否让 GTDB 占位属参与排序 |
 | `taxonomy_gtdb`、`taxonomy_euk`、`taxonomy_viral` | `""` | 谱系表；缺了只能报基因组级命中 |
-| `skip_taxids` | `[]` | sylph 报告中忽略的 taxid |
+| `skip_taxids` | `[]` | 保留的兼容项，暂无过滤功能 |
+| `sylph_min_count_correct` | `1` | 正整数，仅传给真核库。GTDB 和病毒库保留原始参数 |
 | `vcf_score_warning_threshold` | `0.05` | 变异评分告警阈值 |
 | `ref_check_tolerance_percent` | `0.0` | 参考长度容差 |
 
@@ -118,26 +119,46 @@ export PGQC_DATABASES_TAXDUMP=/data/ncbi_taxonomy
 
 | 键 | 默认 | 含义 |
 | :--- | :--- | :--- |
-| `mode` | `probe` | `probe` 或 `merge`；merge 仅在无参考路径时有效 |
-| `probe_length` | `5000` | 目标探针长度（bp） |
+| `mode` | `probe` | 有无参考均可选 `linear`，缺参考自动切换。旧名 `merge` 逐单倍体运行 |
+| `probe_length` | `5000` | 两侧上下文预算。默认每侧 2500 bp，另加 ALT 长度 |
 | `probe_mode` | `allele` | `allele` 或 `haplotype` |
-| `block_gap` / `max_block_span` | `10000` / `100000` | 变异块分组 |
+| `block_gap` / `max_block_span` | `10000` / `100000` | 主要用于 haplotype 模式的变异块分组 |
 | `min_rank` | `cross_phylum` | 报告的最小分类距离 |
 | `merge_gap` | `1000` | 合并间隔小于此值的区间 |
-| `report_min_coverage` | `0.5` | 报告区间所需的最小覆盖度 |
-| `min_variant_overlap_bp` | `1000` | 绝对重叠门槛 |
+| `report_min_coverage` | `0.5` | GX 报告片段的分类覆盖比例 `cvg_by_tax / seg_len` |
+| `min_variant_overlap_bp` | `1000` | 证据与探针变异区的最小重叠（bp） |
 | `skip_snps` | `true` | 不为 SNP 建探针 |
-| `require_phased` | `true` | 要求基因型已定相 |
+| `require_phased` | `true` | 在 haplotype 模式检查定相。allele 模式按携带样本归属 |
 | `gx_division` | `""` | 显式指定 FCS-GX division，如 `anml:primates`。留空 → 由 `species.taxid` 推导 |
 | `gx_blast_names_map` | `""` | FCS-GX 的 `blast_names_mapping.tsv`，供上述推导使用 |
 | `adapter_match_mode` | `tiered` | `exact` 或 `tiered`；exact 只能找到未发生任何替换的接头拷贝 |
 | `adapter_tiers` | `50:0.98,100:0.94,200:0.90` | tiered 模式按命中长度分的 identity 阈值 |
-| `vector_min_hits` / `vector_min_run` | `5` / `0` | 接头扫描过滤 |
-| `thresholds` | `""` | 校准过的阈值文件 |
+| `adapter_short_review` | `true` | 正式规则从 50 bp 起时另存短片段完全匹配，供复核 |
+| `adapter_short_min` | `28` | 短候选下限（20–49 bp），同时用于单节点和跨节点复核。下调后请检查未植入背景中的偶合匹配 |
+| `adapter_junction_review` | `false` | 额外检查跨一条明确 0M 连接的短匹配，需要启用短匹配复核 |
+| `vector_min_hits` / `vector_min_run` | `5` / `0` | 仅用于 exact 模式 |
+| `thresholds` | `""` | 可选的分级 TSV 文件 |
 
 `gx_division` 留空时，division 按 `run_gx` 从 `--tax-id` 推导的同一套办法推导：先查 gx 库自带的 `blast_div` 表，再查 NCBI taxdump 的 `division.dmp`（只映射无歧义的 division），最后用内置兜底。都不行则 QC2 报 `SKIPPED`，而不是断言一个错的方向。来源会记进 metrics。
 
-`min_rank` 默认 `cross_phylum`。更近的阶元（`cross_order`、`within_order`、`within_family`）在校准集里没有阳性样本，**未校准**。
+默认 `cross_phylum` 只报告跨域、跨界、跨门三类。近缘样本的检出能力有限，`cross_order`、`within_order` 和 `within_family` 仅用于探索。未检出时显示 NA。
+
+#### 设置 QC2 分级阈值
+
+通过 `qc2.thresholds` 或 `pgqc qc2 --thresholds` 提供制表符分隔的文件。下例复现当前三个默认级别，空白配置也使用这些阈值。
+
+```tsv
+rank	min_length	min_coverage	min_score	min_variant_overlap_bp	min_hit_coverage
+cross_domain	300	0.5	0	1000	0.01
+cross_kingdom	200	0.5	0	1000	0.02
+cross_phylum	200	0.5	0	1000	0.02
+```
+
+- `min_length` 是单条命中或报告片段的最短长度（bp）。`min_score` 为 0 时关闭分数过滤，正数会排除缺少分数的证据。
+- `min_coverage` 的分母是报告片段长度。`min_hit_coverage` 的分母是整条探针长度，分子是单条原始命中的长度。旧表省略或留空 `min_hit_coverage` 时，两个分支都使用 `min_coverage`。例如 1 kb 命中在含 5 kb 侧翼的探针上只占约 16.7%，统一设成 0.5 会滤掉它。
+- `min_variant_overlap_bp` 只计算与变异区域重叠的长度。命中路径还要检查一致性、重复和聚类。短于阈值的等位序列无法提供足够的重叠。
+- 文件中的级别优先使用表里的覆盖度和重叠设置。未写入的级别沿用全局设置。若仅调整报告覆盖度，直接配置 `qc2.report_min_coverage` 并省略 TSV。设置分级表不会扩大 `min_rank` 的报告范围。
+- 样本区间是探针坐标向参考序列的投影。请先在 `clusters.tsv` 中核对探针 ID、携带样本和探针内坐标，再回到组装确认边界。
 
 ### `qc3`
 

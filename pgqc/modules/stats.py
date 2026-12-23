@@ -206,8 +206,7 @@ def check_topology(st: gfastats.GraphStats, cfg: Dict[str, Any], lang: str
     if n_iso >= max(1, iso_min):
         out.append(_f("STATS.TOPO.ISOLATED", iso_level, "ISOLATED_NODES", lang,
                       observed=n_iso, threshold=iso_min,
-                      detail=f"{n_iso} node(s) have no link and are not covered by "
-                             f"any path, e.g. {isolated[:5]}"))
+                      detail=", ".join(str(node) for node in isolated[:5])))
     elif report_observed:
         out.append(_plain("STATS.TOPO.ISOLATED", Status.PASS,
                           f"no isolated nodes (threshold: at least {iso_min} to "
@@ -221,9 +220,7 @@ def check_topology(st: gfastats.GraphStats, cfg: Dict[str, Any], lang: str
     if frac > loop_max:
         out.append(_f("STATS.TOPO.LOOP", loop_level, "LOOP_FRACTION", lang,
                       observed=round(frac, 6), threshold=loop_max,
-                      detail=f"{st.n_self_loops} of {st.n_links} edges are "
-                             f"self-loops ({frac:.2%}), the threshold is "
-                             f"{loop_max:.2%}"))
+                      detail=f"{st.n_self_loops}/{st.n_links} ({frac:.2%} > {loop_max:.2%})"))
     elif report_observed:
         out.append(_plain("STATS.TOPO.LOOP", Status.PASS,
                           f"self-loop fraction {frac:.2%} of {st.n_links} edges "
@@ -370,10 +367,7 @@ def check_path_matrix(st: gfastats.GraphStats, scheme: PathScheme, lang: str
         out.append(_f("STATS.PATH.MATRIX", Status.WARN,
                       "W_PATH_MATRIX_INCOMPLETE", lang,
                       observed=len(cells), threshold=expected,
-                      detail=f"{len(cells)} of {expected} sample/hap/contig "
-                             f"combination(s) are present "
-                             f"({len(haps)} haplotype(s) x {len(contigs)} "
-                             f"contig(s)); missing e.g. {missing[:5]}"))
+                      detail=", ".join(missing[:5])))
     if not n_dup and len(cells) == expected:
         out.append(_plain(
             "STATS.PATH.MATRIX", Status.PASS,

@@ -1,0 +1,78 @@
+/* Local fonts and assets only. Keep the navigation and heading usable offline. */
+:root {
+  --md-text-font: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --md-code-font: "Cascadia Mono", Consolas, monospace;
+}
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color:#132c48;
+  --md-default-fg-color:#223b53;
+  --md-default-fg-color--light:#48627b;
+  --md-typeset-a-color:#036d73;
+  --md-accent-fg-color:#067879;
+  --pg-rule:#dce5ed;
+  --pg-subtle:#f5f8fb;
+}
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color:#12263f;
+  --md-typeset-a-color:#81dddd;
+  --md-accent-fg-color:#88e1d9;
+  --pg-rule:#39465a;
+  --pg-subtle:#252f42;
+}
+.md-header {background:#112a46;color:#fff;box-shadow:none;border-bottom:1px solid #ffffff1a}
+.md-header .md-logo,.md-nav__title .md-logo {display:none}
+/* Offline the language menu is the last item, flush with the right edge. */
+.md-header .md-select__inner {left:auto;right:0;transform:translateY(.3rem)}
+.md-header .md-select:is(:hover,:focus-within) .md-select__inner {transform:translateY(0)}
+.md-header .md-select__inner:after {left:auto;right:1rem}
+.md-header__title {margin-inline-start:.65rem}
+.md-header__topic:first-child {font-weight:800;font-size:1.06rem;letter-spacing:.13em}
+.md-header__topic+.md-header__topic {font-weight:650;letter-spacing:.06em;text-transform:uppercase}
+.md-main__inner {margin-top:1rem}
+.md-nav {font-size:.72rem}
+.md-nav__link {line-height:1.55}
+.md-nav__link.md-nav__link--active {font-weight:700}
+.md-typeset {font-size:.8rem;line-height:1.7}
+.md-typeset h1,.md-typeset h2 {color:var(--md-default-fg-color);font-weight:700}
+.md-typeset h1 {font-size:1.58rem;letter-spacing:-.02em;margin:0 0 .78em}
+.md-typeset h2 {font-size:1.13rem;margin:1.45rem 0 .65rem}
+.md-typeset table:not([class]) {font-size:.72rem;border:1px solid var(--pg-rule);border-radius:.45rem;overflow:hidden}
+.md-typeset table:not([class]) th {background:var(--pg-subtle);font-weight:650}
+.md-typeset:has(.pg-cover) .md-typeset__table,
+.md-typeset:has(.pg-cover) table:not([class]) {display:table;width:100%}
+.md-typeset:has(.pg-cover) td:first-child code {color:var(--md-typeset-a-color);font-weight:700}
+.md-typeset .pg-guide ul li {margin-left:0}
+.md-typeset table:not([class]) :is(th,td) {padding:.58rem .7rem}
+.md-typeset code {border-radius:.18rem}
+.md-typeset .pg-cover {
+  margin:.1rem 0 1.35rem;padding:clamp(1.1rem,3.1vw,2rem);
+  color:#fff;background:linear-gradient(113deg,#102741 5%,#1e4261 65%,#15535d);
+  border-radius:.85rem;overflow:hidden;
+}
+.md-typeset .pg-cover h1 {color:#fff;font-size:clamp(2.08rem,5.5vw,3.15rem);line-height:1.08;
+  letter-spacing:.07em;font-weight:800;margin:0 0 .45rem}
+.md-typeset .pg-cover h1 .headerlink {display:none}
+.pg-cover .pg-kicker {margin:0 0 .75rem;color:#92e8de;font-size:.63rem;
+  font-weight:750;letter-spacing:.16em;line-height:1.6}
+.md-typeset .pg-cover p:not(.pg-kicker) {color:#e3edf8;max-width:37em;margin:.6rem 0 0;line-height:1.65}
+.md-typeset .pg-cover p:last-child {display:flex;gap:.65rem;flex-wrap:wrap;margin-top:1.05rem}
+.md-typeset .pg-cover a {display:inline-block;border:1px solid #b5c9d5;padding:.39rem .84rem;
+  font-size:.74rem;line-height:1.5;font-weight:650;color:#fff;border-radius:.36rem}
+.md-typeset .pg-cover a:first-child {background:#9ce7d9;color:#102d3c;border-color:#9ce7d9}
+.md-typeset .pg-cover a:is(:hover,:focus-visible) {background:#fff;color:#142c45;border-color:#fff}
+.md-typeset .pg-cover a:focus-visible {outline:2px solid #fff;outline-offset:3px}
+.md-typeset .pg-guide ul {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;list-style:none;margin:0}
+.md-typeset .pg-guide li {padding:.8rem .92rem;border:1px solid var(--pg-rule);border-radius:.5rem;
+  margin:0;font-size:.74rem;line-height:1.65}
+.md-typeset .pg-guide li a {display:block;font-weight:700;font-size:.8rem;margin-bottom:.22rem}
+@media(max-width:36rem){
+  .md-typeset .pg-guide ul {grid-template-columns:1fr}
+  .md-typeset .pg-cover {padding:1.15rem .95rem}
+  .pg-cover .pg-kicker {letter-spacing:.09em}
+  .md-typeset .pg-cover a {padding:.36rem .68rem}
+  .md-header__title {margin-inline-start:.1rem}
+}
+@media print {
+  .md-typeset .pg-cover {background:none;padding:0}
+  .md-typeset .pg-cover :is(h1,p,.pg-kicker) {color:#142c45!important}
+}

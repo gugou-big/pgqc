@@ -35,6 +35,24 @@ def test_na_alone_is_not_a_pass():
     assert worst([Status.NA]) is Status.NA
 
 
+@pytest.mark.parametrize("outcomes,overall,code", [
+    ([], Status.SKIPPED, EXIT_SKIP),
+    ([Status.NA], Status.NA, EXIT_SKIP),
+    ([Status.PASS, Status.NA], Status.PASS, EXIT_OK),
+    ([Status.PASS, Status.SKIPPED, Status.NA], Status.SKIPPED, EXIT_SKIP),
+    ([Status.NA, Status.WARN], Status.WARN, EXIT_WARN),
+    ([Status.FAIL, Status.NA, Status.SKIPPED], Status.FAIL, EXIT_FAIL),
+])
+def test_applicability_in_module_and_aggregate(outcomes, overall, code):
+    res = ModuleResult("validate", [
+        Finding(f"CHECK.{n}", status) for n, status in enumerate(outcomes)])
+    assert res.status is overall
+    payload = aggregate([res])
+    assert payload["exit_code"] == code
+    assert payload["status"] == overall.value
+    assert payload["counts"]["NA"] == outcomes.count(Status.NA)
+
+
 def test_finding_roundtrips_through_json():
     f = Finding(check_id="QC2.CONTAM.CLUSTER", status=Status.FAIL,
                 reason_code="CONTAM_CROSS_PHYLUM",

@@ -27,6 +27,7 @@ rendered server-side and the pager shows the first page only.
 from __future__ import annotations
 
 import html
+from importlib.resources import files
 import json
 import os
 import re
@@ -38,140 +39,10 @@ from ..status import Status
 #: Statuses shown in the problems list, worst first.
 PROBLEM_STATUSES = (Status.FAIL, Status.WARN)
 
-_CSS = """
-:root{--fg:#1f2328;--muted:#59636e;--bg:#fff;--card:#f6f8fa;--border:#d0d7de;
---pass:#1a7f37;--warn:#9a6700;--fail:#cf222e;--skip:#6e7781;--na:#57606a;
---accent:#0969da}
-@media (prefers-color-scheme:dark){:root{--fg:#e6edf3;--muted:#9198a1;
---bg:#0d1117;--card:#161b22;--border:#30363d;--pass:#3fb950;--warn:#d29922;
---fail:#f85149;--skip:#8b949e;--na:#8b949e;--accent:#58a6ff}}
-*{box-sizing:border-box}
-body{margin:0;padding:24px;font:15px/1.55 -apple-system,BlinkMacSystemFont,
-"Segoe UI",Roboto,"Noto Sans",Helvetica,Arial,sans-serif;color:var(--fg);
-background:var(--bg)}
-a{color:var(--accent)}
-h1{font-size:24px;margin:0 0 4px}
-h2{font-size:19px;margin:32px 0 8px;padding-bottom:6px;
-border-bottom:1px solid var(--border)}
-h3{font-size:16px;margin:20px 0 6px}
-.wrap{max-width:1400px;margin:0 auto}
-.muted{color:var(--muted)}
-.topbar{display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap}
-.topbar .grow{flex:1 1 auto}
-button{font:inherit;padding:4px 12px;border:1px solid var(--border);
-border-radius:6px;background:var(--card);color:var(--fg);cursor:pointer}
-button:disabled{opacity:.45;cursor:default}
-button:hover:not(:disabled){border-color:var(--accent)}
-table{border-collapse:collapse;width:100%;margin:8px 0;font-size:14px}
-th,td{border:1px solid var(--border);padding:6px 8px;text-align:left;
-vertical-align:top}
-th{background:var(--card);font-weight:600;white-space:nowrap}
-td.num{text-align:right;font-variant-numeric:tabular-nums}
-code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-font-size:13px}
-pre{margin:0;white-space:pre-wrap;word-break:break-word}
-.badge{display:inline-block;padding:2px 10px;border-radius:999px;
-font-weight:600;font-size:13px;border:1px solid currentColor}
-.s-PASS{color:var(--pass)}.s-WARN{color:var(--warn)}.s-FAIL{color:var(--fail)}
-.s-SKIPPED{color:var(--skip)}.s-NA{color:var(--na)}
-tr.r-FAIL td{font-weight:700;color:var(--fail)}
-tr.r-WARN td{color:var(--warn)}
-.kv{display:grid;grid-template-columns:max-content 1fr;gap:2px 16px;
-font-size:14px}
-.kv dt{color:var(--muted)}.kv dd{margin:0;word-break:break-all}
-.cards{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0}
-.card{border:1px solid var(--border);border-radius:8px;padding:8px 14px;
-background:var(--card);min-width:104px}
-.card .n{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
-.card .l{font-size:12px;color:var(--muted)}
-nav.modules{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 16px}
-nav.modules a{border:1px solid var(--border);border-radius:6px;
-padding:4px 10px;text-decoration:none;background:var(--card)}
-details>summary{cursor:pointer;color:var(--accent)}
-.pager{display:flex;align-items:center;gap:8px;margin:4px 0 12px;
-font-size:13px;color:var(--muted)}
-.pager .sp{flex:1 1 auto}
-section.module{border:1px solid var(--border);border-radius:8px;
-padding:4px 16px 12px;margin:16px 0}
-footer{margin-top:32px;padding-top:12px;border-top:1px solid var(--border);
-font-size:13px;color:var(--muted)}
-"""
+# Package both resources in the wheel and inline them for offline reports.
+_CSS = files(__package__).joinpath("report.css").read_text(encoding="utf-8")
+_JS = files(__package__).joinpath("report.js").read_text(encoding="utf-8")
 
-_JS = """
-(function(){
-  "use strict";
-  function applyLang(lang){
-    document.documentElement.lang = lang;
-    document.querySelectorAll("[data-i18n]").forEach(function(el){
-      var v = el.getAttribute("data-" + lang);
-      if (v !== null) { el.textContent = v; }
-    });
-    document.querySelectorAll("[data-lang-btn]").forEach(function(b){
-      b.disabled = (b.getAttribute("data-lang-btn") === lang);
-    });
-    // the pager's "page 2 of 7" line is built at runtime, so it has to be
-    // rebuilt when the language changes
-    pagers.forEach(function(refresh){ refresh(); });
-    try { localStorage.setItem("pgqc.lang", lang); } catch (e) {}
-  }
-  var pagers = [];
-  function initPagers(){
-    document.querySelectorAll("[data-paged]").forEach(function(box){
-      var size = parseInt(box.getAttribute("data-page-size"), 10) || 50;
-      var rows = Array.prototype.slice.call(
-        box.querySelectorAll("tbody tr"));
-      var info = box.querySelector("[data-pager-info]");
-      var prev = box.querySelector("[data-pager-prev]");
-      var next = box.querySelector("[data-pager-next]");
-      if (rows.length <= size) {
-        // one page: a pager with nothing to page is noise
-        var bar = box.querySelector(".pager");
-        if (bar) { bar.style.display = "none"; }
-        return;
-      }
-      var page = 0, pages = Math.ceil(rows.length / size);
-      function label(el, kind){
-        var lang = document.documentElement.lang || "en";
-        return el.getAttribute("data-" + kind + "-" + lang) ||
-               el.getAttribute("data-" + kind + "-en");
-      }
-      function show(){
-        rows.forEach(function(r, i){
-          r.style.display = (i >= page*size && i < (page+1)*size) ? "" : "none";
-        });
-        if (info) {
-          // each language carries its own page phrase: word order differs
-          // (en "Page 2 of 7", zh "第 2 页 / 共 7 页"), so the pieces are not
-          // concatenated in a fixed order
-          info.textContent = label(info, "page").replace("{p}", page+1)
-            .replace("{n}", pages) + " (" + rows.length + " " +
-            label(info, "rows") + ")";
-        }
-        if (prev) { prev.disabled = (page === 0); }
-        if (next) { next.disabled = (page >= pages - 1); }
-      }
-      if (prev) { prev.addEventListener("click", function(){
-        if (page > 0) { page -= 1; show(); } }); }
-      if (next) { next.addEventListener("click", function(){
-        if (page < pages - 1) { page += 1; show(); } }); }
-      pagers.push(show);
-      show();
-    });
-  }
-  document.addEventListener("DOMContentLoaded", function(){
-    initPagers();
-    var lang = document.body.getAttribute("data-default-lang") || "en";
-    try { var s = localStorage.getItem("pgqc.lang"); if (s) { lang = s; } }
-    catch (e) {}
-    applyLang(lang);
-    document.querySelectorAll("[data-lang-btn]").forEach(function(b){
-      b.addEventListener("click", function(){
-        applyLang(b.getAttribute("data-lang-btn"));
-      });
-    });
-  });
-})();
-"""
 
 
 # ── small helpers ───────────────────────────────────────────────────────────
@@ -231,6 +102,30 @@ def _scope_text(scope: Dict[str, Any]) -> str:
     return ", ".join(f"{k}={v}" for k, v in sorted(scope.items()))
 
 
+def _issue_scope(scope: Dict[str, Any], lang: str) -> str:
+    labels = {"sample": ("Sample", "样本"), "hap": ("Haplotype", "单倍型"),
+              "contig": ("Contig", "序列"), "path": ("Path", "路径"),
+              "chrom": ("Chromosome", "染色体"), "node": ("Node", "节点")}
+    keys = sorted(scope, key=lambda k: (k != "sample", k))
+    def caption(index: int) -> str:
+        return " · ".join(f"{labels.get(k, (k,k))[index]} {scope[k]}" for k in keys)
+    return _bi(caption(0), caption(1), lang=lang, attrs='class="issue-scope"')
+
+
+def _issue_value(check: str, value: Any) -> str:
+    """Compact summary text. Full values stay in the table and hover label."""
+    raw = str(value)
+    display = raw
+    if isinstance(value, float) and len(raw) > 9:
+        display = f"≈ {value:.6g}"
+    elif raw.isascii() and raw.isdecimal() and len(raw) <= 15:
+        bp = check in {"QC2.CONTAM", "QC2.ADAPTER", "QC4.GENOME", "QC5.SHORT",
+                       "VALIDATE.REFERENCE.LENGTH"}
+        display = f"{int(raw):,}" + (" bp" if bp else "")
+    title = f' title="{_e(raw)}"' if display != raw else ""
+    return f'<b{title}>{_e(display)}</b>'
+
+
 #: A placeholder the catalogue left unfilled because the finding did not carry
 #: the value it needs.
 _TOKEN = re.compile(r"\{[a-z_]+\}")
@@ -259,10 +154,11 @@ def _finding_text(f: Dict[str, Any], lang: str) -> Tuple[str, str]:
     text = i18n.text_for(
         code, lang, detail=f.get("detail") or None,
         observed=f.get("observed"), threshold=f.get("threshold"),
-        sample=(f.get("scope") or {}).get("sample"))
+        sample=(f.get("scope") or {}).get("sample"),
+        contig=(f.get("scope") or {}).get("contig"))
     message = text["message"]
     if _TOKEN.search(message):
-        message = own_message
+        message = own_message or text.get("title", "")
     action = text["action"] if not _TOKEN.search(text["action"]) else own_action
     return message, action
 
@@ -400,33 +296,185 @@ def _provenance_block(provenance: Dict[str, Any], lang: str = "en") -> str:
 
 def _page(title: str, body: str, lang: str) -> str:
     buttons = "".join(
-        f'<button type="button" data-lang-btn="{code}"'
-        f'{" disabled" if code == lang else ""}>'
-        f'{_e(i18n.ui("lang_toggle", code) or code)}</button>'
-        for code in i18n.LANGUAGES)
+        f'<button type="button" data-lang-btn="{code}" lang="{code}"'
+        f'{" disabled" if code == lang else ""}>{label}</button>'
+        for code, label in (("zh", "中文"), ("en", "EN")))
     return (
         "<!DOCTYPE html>\n"
         f'<html lang="{_e(lang)}"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{_e(title)}</title><style>{_CSS}</style></head>"
-        f'<body data-default-lang="{_e(lang)}"><div class="wrap">'
-        f'<div class="topbar"><div class="grow"><h1>{_e(title)}</h1></div>'
-        f'<div>{buttons}</div></div>'
-        f"{body}"
-        f'<footer>'
-        f'{_bi(i18n.ui("self_contained", "en"), i18n.ui("self_contained", "zh"), lang=lang)}'
-        f" · pgqc {_e(__version__)}</footer>"
+        f'<body data-default-lang="{_e(lang)}"><div class="shell">'
+        '<header class="masthead"><div class="brand">'
+        '<h1 class="brand-title">PGQC</h1>'
+        '<span class="brand-sub">PANGENOME QUALITY CONTROL</span></div>'
+        '<div class="actions">'
+        f'<button class="print" type="button" data-print aria-label="{_e(i18n.ui("print",lang))}">'
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
+        'stroke-linejoin="round" aria-hidden="true"><path d="M6 8V3h12v5M6 17H3V8h18v9h-3'
+        'M6 14h12v7H6zM16 11h2"/></svg>'
+        f'{_t("print", lang)}</button><div class="lang-switch" role="group" '
+        f'aria-label="Language">{buttons}</div></div></header>'
+        f'<main>{body}</main><footer><span>PGQC {_e(__version__)}</span>'
+        f'{_t("self_contained", lang)}</footer>'
         f"</div><script>{_JS}</script></body></html>\n")
 
 
 def _counts_cards(counts: Dict[str, int], lang: str = "en") -> str:
-    cards = "".join(
-        f'<div class="card s-{s.value}"><div class="n">{int(counts.get(s.value, 0))}</div>'
-        f'<div class="l">'
-        f'{_bi(i18n.status_label(s.value, "en"), i18n.status_label(s.value, "zh"), lang=lang)}'
-        f"</div></div>"
-        for s in (Status.FAIL, Status.WARN, Status.SKIPPED, Status.NA, Status.PASS))
-    return f'<div class="cards">{cards}</div>'
+    cells, bars = [], []
+    for s in (Status.FAIL, Status.WARN, Status.PASS, Status.SKIPPED, Status.NA):
+        label = _bi(i18n.status_label(s.value, "en"),
+                    i18n.status_label(s.value, "zh"), lang=lang)
+        n = int(counts.get(s.value, 0))
+        cells.append(f'<div class="s-{s.value}"><dt>{label}</dt><dd>{n:,}</dd></div>')
+        if n:
+            bars.append(f'<span class="s-{s.value}" style="flex:{n}"></span>')
+    return (f'<div class="distribution"><dl class="metric-list">{"".join(cells)}</dl>'
+            f'<div class="meter" aria-hidden="true">{"".join(bars)}</div></div>')
+
+
+def _headline(f: Dict[str, Any], lang: str) -> str:
+    """Use short catalog titles without dropping the original supporting text."""
+    code = f.get("reason_code", "")
+    entry = i18n.entry(code, lang) if code else None
+    if entry and entry.get("title"):
+        return entry["title"]
+    message = _finding_text(f, lang)[0]
+    return (message[:110] + "…" if len(message) > 111 else message) or f.get("check_id") or "-"
+
+
+def _issue_cards(findings: Sequence[Dict[str, Any]], lang: str = "en",
+                 empty_key: str = "no_module_problems", heading: str = "module_problems") -> str:
+    counts = {s: sum(1 for f in findings if f.get("status") == s) for s in ("FAIL", "WARN")}
+    filters = []
+    for key in ("all", "FAIL", "WARN"):
+        if key == "all":
+            label = _t("all", lang)
+        elif counts[key]:
+            label = _bi(i18n.status_label(key, "en"), i18n.status_label(key, "zh"), lang=lang)
+        else:
+            continue
+        filters.append(f'<button type="button" data-severity="{key}" '
+                       f'aria-pressed="{str(key == "all").lower()}">{label}</button>')
+    tools = f'<div class="filters">{"".join(filters)}</div>' if len(filters) > 2 else ""
+    if len(findings) > 6:
+        tools += (f'<label class="search">{_t("search", lang)}'
+                  '<input type="search" data-issue-search></label>')
+    title = (f'<div class="box-head"><h2>{_t(heading, lang)}'
+             f'<span class="count" aria-live="polite">{len(findings)}</span></h2>'
+             f'<div class="filter-bar">{tools}</div></div>')
+    if not findings:
+        return title + f'<div class="empty-state">{_t(empty_key, lang)}</div>'
+    cards = []
+    for f in sorted(findings, key=lambda x: x.get("status") != "FAIL"):
+        status = str(f.get("status", ""))
+        msg_en, act_en = _finding_text(f, "en")
+        msg_zh, act_zh = _finding_text(f, "zh")
+        check = str(f.get("check_id") or "-")
+        head = _bi(_headline(f, "en"), _headline(f, "zh"),
+                   attrs='class="issue-title"', lang=lang)
+        chips = [f'<code>{_e(check)}</code>']
+        scope = f.get("scope") or {}
+        if scope:
+            chips.append(_issue_scope(scope, lang))
+        for key, field in (("col_observed", "observed"), ("col_threshold", "threshold")):
+            value = f.get(field)
+            if isinstance(value, (str, int, float)) and value != "" and len(str(value)) <= 36:
+                chips.append(f'<span class="chip">{_t(key, lang)} {_issue_value(check, value)}</span>')
+        detail = [f'<p>{_bi(msg_en, msg_zh, lang=lang)}</p>'] if msg_en or msg_zh else []
+        if act_en or act_zh:
+            detail.append(f'<p><span class="action-label">{_t("issue_action", lang)}</span>'
+                          f'{_bi(act_en, act_zh, lang=lang)}</p>')
+        if f.get("reason_code"):
+            detail.append(f'<div class="issue-code">{_e(f["reason_code"])}</div>')
+        cards.append(
+            f'<details class="issue-card r-{_e(status)}" data-issue="{_e(status)}">'
+            f'<summary><span class="issue-top">{_status_badge(status, lang)}{head}'
+            f'<span class="arrow" aria-hidden="true"></span></span>'
+            f'<span class="issue-meta">{"".join(chips)}</span></summary>'
+            f'<div class="issue-body">{"".join(detail) or _e(check)}</div></details>')
+    return (title + f'<div class="issue-list">{"".join(cards)}'
+            f'<p class="filter-empty" hidden>{_t("no_matches", lang)}</p></div>')
+
+
+def _tabs(entries: Sequence[Dict[str, Any]], lang: str = "en") -> str:
+    parts = ['<nav class="tabs" role="tablist">',
+             '<button type="button" class="tab-btn active" role="tab" id="tab-overview" '
+             'aria-controls="overview" aria-selected="true" data-panel-target="overview">'
+             f'{_t("nav_overview",lang)}</button>']
+    for entry in entries:
+        name = str(entry.get("module", ""))
+        status = str(entry.get("status", ""))
+        counts = entry.get("counts") or {}
+        n = int(counts.get("FAIL", 0)) + int(counts.get("WARN", 0))
+        bubble = f'<span class="tab-count s-{_e(status)}">{n}</span>' if n else ""
+        parts.append(
+            f'<button type="button" class="tab-btn" role="tab" id="tab-{_e(name)}" '
+            f'aria-controls="panel-{_e(name)}" aria-selected="false" tabindex="-1" '
+            f'data-panel-target="panel-{_e(name)}">{_e(name.upper())}{bubble}</button>')
+    parts.append("</nav>")
+    return "".join(parts)
+
+
+def _overview_panel(payload: Dict[str, Any], entries: Sequence[Dict[str, Any]],
+                    records: Sequence[Dict[str, Any]], page_size: int,
+                    lang: str, generated: str) -> str:
+    counts = payload.get("counts") or {}
+    context = payload.get("run") or {}
+    missing = any(not e.get("ran") for e in entries if e.get("expected", True))
+    if counts.get("FAIL"):
+        key = "action_required"
+    elif counts.get("WARN"):
+        key = "review_warnings"
+    elif missing or counts.get("SKIPPED") or not counts.get("PASS"):
+        key = "incomplete"
+    elif counts.get("NA"):
+        key = "applicable_passed"
+    else:
+        key = "all_clear"
+    data = []
+    if context.get("species"):
+        data.append(f'<i>{_e(context["species"])}</i>')
+    if context.get("graph"):
+        data.append(f'<span class="file">{_e(str(context["graph"]).replace(chr(92), "/").split("/")[-1])}</span>')
+    if generated:
+        data.append(f'<time>{_e(generated[:10])}</time>')
+    n_checks = sum(1 for e in entries if e.get("ran"))
+    run_count = _bi(*(i18n.ui("steps_ran", code).format(n=n_checks, total=len(entries))
+                      for code in ("en", "zh")), lang=lang)
+    body = [
+        '<section class="panel" id="overview" role="tabpanel" aria-labelledby="tab-overview">',
+        f'<div class="hero"><div><div class="hero-caption">{_t("overall_status",lang)}'
+        f' <span aria-hidden="true">/</span> {run_count}</div><h2>{_t(key,lang)}</h2>'
+        f'<p class="dataset">{"".join(data)}</p></div>{_counts_cards(counts, lang)}</div>',
+        '<div class="review-grid"><section class="box steps-box">'
+        f'<div class="box-head"><h2>{_t("step_status",lang)}</h2></div><div class="steps">'
+    ]
+    for entry in entries:
+        name = str(entry.get("module", ""))
+        status = str(entry.get("status") or "NA")
+        label = _bi(i18n.ui("step." + name, "en", ""), i18n.ui("step." + name, "zh", ""),
+                    attrs='class="step-label"', lang=lang)
+        body.append(
+            f'<a class="step-link" href="#panel-{_e(name)}" data-panel-link="panel-{_e(name)}">'
+            f'<b>{_e(name.upper())}</b>{label}{_status_badge(status, lang)}'
+            '<span class="arrow" aria-hidden="true"></span></a>')
+    body.append('</div></section><section class="box" data-issue-box>')
+    body.append(_issue_cards(payload.get("problems") or [], lang,
+                             "incomplete" if key == "incomplete" else "no_problems", "priority_issues"))
+    body.append('</section></div>')
+
+    body.append(
+        f'<details class="fold"><summary>{_t("run_details", lang)}</summary>'
+        f'<div class="fold-body">{_run_block(payload.get("run") or {}, generated, lang)}</div></details>')
+    body.append(
+        f'<details class="fold"><summary>{_t("reference_details", lang)}</summary>'
+        f'<div class="fold-body"><h3>{_t("databases", lang)}</h3>'
+        f'{_databases_table(payload.get("databases") or [], page_size, lang)}'
+        f'<h3>{_t("run_records", lang)}</h3>{_records_table(records, page_size, lang)}'
+        f'</div></details>')
+    body.append("</section>")
+    return "".join(body)
 
 
 def _run_block(context: Dict[str, Any], generated: str, lang: str = "en") -> str:
@@ -448,23 +496,42 @@ def _run_block(context: Dict[str, Any], generated: str, lang: str = "en") -> str
 
 def _module_section(entry: Dict[str, Any], page_size: int,
                     lang: str = "en") -> str:
-    name = entry.get("module", "")
+    """One module panel: scannable issues first, audit detail folded away."""
+    name = str(entry.get("module", ""))
+    status = str(entry.get("status", ""))
     desc = _bi(i18n.ui(f"module_desc.{name}", "en", ""),
-               i18n.ui(f"module_desc.{name}", "zh", ""), tag="p",
-               attrs='class="muted"', lang=lang)
-    parts = [f'<section class="module" id="module-{_e(name)}">',
-             f"<h2>{_e(name)} {_status_badge(entry.get('status', ''), lang)}</h2>",
-             desc]
-    if not entry.get("ran"):
-        parts.append(f'<p class="muted">{_t("not_run", lang)}</p>')
+               i18n.ui(f"module_desc.{name}", "zh", ""), tag="p", lang=lang)
+    findings = entry.get("findings") or []
+    problems = [f for f in findings if f.get("status") in
+                {s.value for s in PROBLEM_STATUSES}]
+    parts = [
+        f'<section class="panel" id="panel-{_e(name)}" role="tabpanel" '
+        f'aria-label="{_e(name.upper())}">',
+        f'<div class="hero"><div><div class="hero-caption">{_t("nav_steps",lang)}'
+        f'<span aria-hidden="true">/</span>{_status_badge(status,lang)}</div>'
+        f'<h2>{_e(name.upper())}</h2>{desc}</div>'
+        f'{_counts_cards(entry.get("counts") or {}, lang)}</div>',
+        '<section class="box module-findings" data-issue-box>',
+    ]
     if entry.get("problem"):
-        parts.append(f'<p class="s-FAIL"><code>{_e(entry["problem"])}</code></p>')
-    parts.append(f'<h3>{_t("findings", lang)}</h3>')
-    parts.append(_findings_table(entry.get("findings") or [], page_size, lang))
-    metrics = entry.get("metrics") or {}
-    parts.append(f'<h3>{_t("metrics", lang)}</h3>')
-    parts.append(_metrics_table(metrics, page_size, lang))
-    parts.append(_provenance_block(metrics.get("provenance") or {}, lang))
+        parts.append(f'<div class="empty-state"><code>{_e(entry["problem"])}</code></div>')
+    empty = "not_run" if not entry.get("ran") else "no_module_problems"
+    parts.append(_issue_cards(problems, lang, empty_key=empty))
+    parts.append("</section>")
+    n_findings = len(findings)
+    parts.append(
+        f'<details class="fold"><summary>{_t("full_findings", lang)} '
+        f'<span class="count">{n_findings}</span></summary>'
+        f'<div class="fold-body"><h3>{_t("findings", lang)}</h3>'
+        f'{_findings_table(findings, page_size, lang)}</div></details>')
+    metrics = {k: v for k, v in (entry.get("metrics") or {}).items() if k != "provenance"}
+    provenance = (entry.get("metrics") or {}).get("provenance") or {}
+    if metrics or provenance:
+        parts.append(
+            f'<details class="fold"><summary>{_t("metrics", lang)} '
+            f'<span class="count">{len(metrics)}</span></summary><div class="fold-body">'
+            f'{_metrics_table(metrics, page_size, lang)}'
+            f'{_provenance_block(provenance, lang)}</div></details>')
     parts.append("</section>")
     return "".join(parts)
 
@@ -475,29 +542,13 @@ def render_index(payload: Dict[str, Any], entries: Sequence[Dict[str, Any]],
     """The aggregate ``report.html``."""
     if lang not in i18n.LANGUAGES:
         lang = i18n.FALLBACK
-    context = payload.get("run") or {}
-    problems = payload.get("problems") or []
-    body = [_run_block(context, generated, lang)]
-    body.append(f'<h2>{_t("overall_status", lang)} '
-                f'{_status_badge(payload.get("status", ""), lang)}</h2>')
-    body.append(_counts_cards(payload.get("counts") or {}, lang))
-
-    body.append(f'<h2>{_t("problems", lang)}</h2>')
-    body.append(f'<p class="muted">{_t("problems_hint", lang)}</p>')
-    body.append(_findings_table(problems, page_size, lang))
-
-    body.append(f'<h2>{_t("modules", lang)}</h2>')
-    nav = "".join(
-        f'<a href="#module-{_e(e.get("module"))}">{_e(e.get("module"))} '
-        f'{_status_badge(e.get("status", ""), lang)}</a>' for e in entries)
-    body.append(f'<nav class="modules">{nav}</nav>')
+    order = {name: i for i, name in enumerate(
+        ("validate", "prepare", "stats", "qc1", "qc2", "qc3", "qc4", "qc5"))}
+    entries = sorted(entries, key=lambda entry: order.get(entry.get("module"), len(order)))
+    body = [_tabs(entries, lang),
+            _overview_panel(payload, entries, records, page_size, lang, generated)]
     for entry in entries:
         body.append(_module_section(entry, page_size, lang))
-
-    body.append(f'<h2>{_t("databases", lang)}</h2>')
-    body.append(_databases_table(payload.get("databases") or [], page_size, lang))
-    body.append(f'<h2>{_t("run_records", lang)}</h2>')
-    body.append(_records_table(records, page_size, lang))
     return _page(i18n.ui("report_title", lang), "".join(body), lang)
 
 
@@ -508,10 +559,13 @@ def render_module(entry: Dict[str, Any], lang: str = "en",
     if lang not in i18n.LANGUAGES:
         lang = i18n.FALLBACK
     name = entry.get("module", "")
-    body = [_run_block(context or {}, generated, lang),
-            _counts_cards(entry.get("counts") or {}, lang),
-            _module_section(entry, page_size, lang)]
-    return _page(f"pgqc {name}", "".join(body), lang)
+    body = [_module_section(entry, page_size, lang)]
+    if context:
+        body.append(
+            f'<details class="fold"><summary>{_t("run_details", lang)}</summary>'
+            f'<div class="fold-body">{_run_block(context, generated, lang)}</div></details>')
+    body.append(f'<footer><code>pgqc {_e(name)}</code></footer>')
+    return _page(f"PGQC · {name.upper()}", "".join(body), lang)
 
 
 def write(text: str, path: str) -> str:

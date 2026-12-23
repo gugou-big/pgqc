@@ -1,4 +1,4 @@
-# pgqc example dataset
+# PGQC example dataset
 
 A small dataset built from a **real reference region**, meant to be run with the
 real tools and the real databases configured. The point is to show, with data
@@ -9,18 +9,35 @@ A run in which everything is SKIPPED teaches nothing about the steps, so this
 example deliberately does **not** try to avoid the external tools. Set them up
 first: see [`docs/DEPLOY.md`](../../docs/DEPLOY.md).
 
-## Generate
+## Generate from the bundled fragments
+
+The Python wheel and source distribution include two public reference
+fragments. The 100,000 bp human sequence is from
+[T2T-CHM13v2.0 chromosome 1, NC_060925.1](https://www.ncbi.nlm.nih.gov/nuccore/NC_060925.1),
+bases 1,000,000 through 1,099,999. The 35,000 bp donor is from
+[*E. coli* K-12 MG1655, NC_000913.3](https://www.ncbi.nlm.nih.gov/nuccore/NC_000913.3),
+bases 1 through 35,000. These are 1-based inclusive reference coordinates.
 
 ```bash
-cd /disk/gulin/guoxin/code/pgqc
+pgqc-example --bundled --outdir example --variant clean --data-dir /srv/pgqc/data
+pgqc-example --bundled --outdir example_defective --variant defective --data-dir /srv/pgqc/data
+```
 
-python3 data/example/make_example.py \
-    --outdir    /disk/gulin/guoxin/result/example \
-    --reference /disk/gulin/guoxin/data/chm13_v2.0.fa \
+If the binaries are outside `PATH`, also set `--code-dir` and `--gx-dist`.
+Use a separate output directory for each example. Configure the databases
+before running the checks. The bundled fragments are sufficient to generate
+the files offline.
+
+## Generate from your own references
+
+```bash
+pgqc-example \
+    --outdir    "$PWD/example" \
+    --reference /srv/pgqc/data/chm13_v2.0.fa \
     --region    chr1:1000000-1100000 \
-    --data-dir  /disk/gulin/guoxin/data \
-    --code-dir  /disk/gulin/guoxin/code \
-    --gx-dist   /home1/gulin/code/fcs-gx/dist \
+    --data-dir  /srv/pgqc/data \
+    --code-dir  /srv/pgqc/code \
+    --gx-dist   /opt/fcs-gx/dist \
     --variant   clean
 ```
 
@@ -28,14 +45,14 @@ python3 data/example/make_example.py \
 | :--- | :--- |
 | `--outdir` | where to write the dataset |
 | `--reference` | reference FASTA to slice (plain or `.gz`) |
-| `--region` | `contig:start-end`, 1-based, **end exclusive** — identical to `samtools faidx` |
+| `--region` | `contig:start-end`, 1-based, **end exclusive** (the example matches `samtools faidx REF chr1:1000000-1099999`) |
 | `--contig` / `--length` | alternative to `--region`: the first N bp of a contig |
 | `--data-dir` | server data directory; written into `config.yaml` as absolute paths |
 | `--code-dir` | directory holding the versioned `vg` binary → `config.yaml` `tools.vg` |
 | `--gx-dist` | FCS-GX `dist` directory holding `gx` and `run_gx` → `config.yaml` `tools.gx` / `tools.run_gx` |
 | `--foreign` | contaminant panel FASTA, used to plant the QC1/QC2 defect (defective variant only) |
 | `--foreign-species` | which record to draw the insert from (default `Escherichia_coli`) |
-| `--foreign-length` | bp of foreign sequence to plant (default 20000) |
+| `--foreign-length` | bp of foreign sequence to plant (default 35000) |
 | `--variant` | `clean` or `defective` |
 | `--seed` | seed for the planted variants (default `20261218`) |
 
@@ -83,31 +100,29 @@ Files written:
 | :--- | :--- |
 | `graph.gfa` | the graph, GFA 1.0 with P lines |
 | `reference.fa` (+ `.fai`) | the reference path, i.e. the sliced region |
-| `HG1_h1.fa`, `HG1_h2.fa` (+ `.fai`) | HG1's two haplotypes |
+| `HG1_h1.fa`, `HG1_h2.fa`, `HG2_h2.fa` (+ `.fai`) | assemblies for QC3 |
+| `external.fa` | original unedited linear slice, used for QC1 containment |
 | `metadata.yaml` | species, graph, naming scheme, samples |
-| `config.yaml` | the real databases and tools, plus two example-only values |
-| `taxdump/` | real NCBI lineage of *Homo sapiens*, cut to the 32 nodes a run touches |
+| `config.yaml` | the real databases and tools, and slice-specific settings |
+| `taxdump/` | real NCBI lineage of *Homo sapiens*, for inspection. Full QC uses the configured taxdump |
 | `genome_size.tsv` | **example-sized** range (see below) |
 | `PLANTED.tsv` | what was planted, and which step should notice |
 
-### Two values are example-only
+### Settings specific to the small example
 
-Both are marked in the generated `config.yaml`:
+Check the generated `config.yaml` before running.
 
 * **`databases.genome_size`** — the NCBI table puts *Homo sapiens* at
   2.7–3.4 Gb, which a 100 kb slice can never reach, so every sample would FAIL
   and the step would teach nothing. The example ships a range sized for the
   slice. Point it at
-  `/disk/gulin/guoxin/data/species_genome_size.txt` to see the honest result for
+  `/srv/pgqc/data/species_genome_size.txt` to see the honest result for
   a slice instead.
-* **`qc1.scaled`** — the default `scaled=30000` needs a 60 Mb sample to reach
+* **`prepare.sketch_scaled` and `qc1.scaled`** — the default `scaled=30000` needs a 60 Mb sample to reach
   2,000 hashes; a 100 kb sample would be flagged for a sketch that is too small.
-  The example lowers it so the sketch means something. A real run uses the
-  default.
+  The example sets both scales to 25 for the 100 kb slice. Keep these two settings in sync.
 
-Everything else — sylph databases, FCS-GX, UniVec, taxdump, the external
-containment reference — is the production path, so the run exercises the same
-code a real submission would.
+**`qc1.reference_fasta`** points to `external.fa`, the slice before edits. This positive control has the same source as the graph. It can show that the pipeline finds a planted change. Use an independent assembly for a real evaluation. The Sylph, FCS-GX, UniVec and taxonomy databases use the configured production paths.
 
 ## Run it, step by step
 
@@ -115,15 +130,15 @@ code a real submission would.
 `<outdir>/<module>/` and its logs to `<outdir>/logs/`.
 
 ```bash
-META=/disk/gulin/guoxin/result/example/metadata.yaml
-CFG=/disk/gulin/guoxin/result/example/config.yaml
-OUT=/disk/gulin/guoxin/result/example/out
+META="$PWD/example"/metadata.yaml
+CFG="$PWD/example"/config.yaml
+OUT="$PWD/example"/out
 ```
 
 ### 1. `pgqc validate` — pre-flight, seconds
 
 ```bash
-pgqc validate --metadata $META --config $CFG --outdir $OUT
+pgqc validate --metadata "$META" --config "$CFG" --outdir "$OUT"
 ```
 
 * **Reads** `metadata.yaml`, the graph, the declared reference and assemblies,
@@ -139,7 +154,7 @@ Stop here if it FAILs: everything downstream assumes this passed.
 ### 2. `pgqc prepare` — unify formats, extract haplotypes, build sketches
 
 ```bash
-pgqc prepare --metadata $META --config $CFG --outdir $OUT
+pgqc prepare --metadata "$META" --config "$CFG" --outdir "$OUT"
 ```
 
 * **Reads** the graph, the reference FASTA.
@@ -155,7 +170,7 @@ Everything after this reads `prepare`'s products, not the original graph.
 ### 3. `pgqc stats` — graph statistics, topological hard checks
 
 ```bash
-pgqc stats --metadata $META --config $CFG --outdir $OUT
+pgqc stats --metadata "$META" --config "$CFG" --outdir "$OUT"
 ```
 
 * **Needs** no external tool.
@@ -166,8 +181,8 @@ pgqc stats --metadata $META --config $CFG --outdir $OUT
 ### 4. `pgqc qc4` / `pgqc qc5` — genome size, abnormally short sequences
 
 ```bash
-pgqc qc4 --metadata $META --config $CFG --outdir $OUT
-pgqc qc5 --metadata $META --config $CFG --outdir $OUT --short-threshold 200
+pgqc qc4 --metadata "$META" --config "$CFG" --outdir "$OUT"
+pgqc qc5 --metadata "$META" --config "$CFG" --outdir "$OUT" --short-threshold 200
 ```
 
 * **Need** no external tool; `qc4` reads the genome-size table.
@@ -177,46 +192,50 @@ pgqc qc5 --metadata $META --config $CFG --outdir $OUT --short-threshold 200
 ### 5. `pgqc qc1` — is every sample the declared species?
 
 ```bash
-pgqc qc1 --metadata $META --config $CFG --outdir $OUT --rank-level genus
+pgqc qc1 --metadata "$META" --config "$CFG" --outdir "$OUT" --rank-level genus
 ```
 
 * **Needs** `vg`, `samtools`, `sourmash`, `sylph`, and `pysam`.
 * **Reads** `qc1.reference_fasta` — an **external** assembly of the declared
   species. Never the graph's own reference: containment of a sample in the
   pangenome that contains it is circular and always ~1.0.
-* **Options** `--rank-level {genus,species,family}` (default genus), `--top-k`,
-  `--skip-taxid TAXID` (repeatable).
+* **Options** `--top-k` and `--sylph-min-count-correct` (default 1 for
+  eukaryotic profiles). QC1 uses a genus-level verdict.
 * **Steps** reference-path check → VCF variant score → containment → sylph on
   the flagged samples only.
 * **Writes** `qc1_ref_check.txt`, `qc1_vcf_score.txt`, `qc1_containment.tsv`,
   `flagged_samples.txt`, `qc1_species.tsv`.
 
-Ranking is by abundance; ANI only breaks near-ties (`qc1.ani_tiebreak_pp`,
-default 1.0 percentage point). ANI as a primary key is wrong — it saturates at
-100 and says nothing about amount.
+Ranking uses within-database abundance with ANI as a tie-breaker
+(`qc1.ani_tiebreak_pp`, default 1.0 percentage point). A profile percentage
+cannot quantify the fraction of inserted bases in the assembly.
 
 ### 6. `pgqc qc2` — foreign contamination
 
 ```bash
-pgqc qc2 --metadata $META --config $CFG --outdir $OUT --mode probe --probe-length 5000
+pgqc qc2 --metadata "$META" --config "$CFG" --outdir "$OUT" --mode probe --probe-length 5000
 ```
 
 * **Needs** `vg`, `samtools`, `gx`, `run_gx`, `pysam`.
-* **Options** `--mode {probe,merge}`, `--probe-length BP` (default 5000),
+* **Options** `--mode {probe,linear}` (`merge` remains a deprecated alias), `--probe-length BP` (default 5000),
   `--probe-mode {allele,haplotype}`, `--min-rank` (default `cross_phylum`),
-  `--thresholds YAML`.
+  `--thresholds TSV`.
 * **Steps** probes from the deconstruct VCF → `gx split-fasta | gx align` →
   `gx taxify` → intervals; plus the UniVec adapter screen on `graph.p.gfa`.
 * **Writes** `probes.fa.gz`, `probes.meta.tsv.gz`, `gx_hits.tsv`,
   `gx_out_report.tsv`, `clusters.tsv`, `intervals.tsv`, `samples.tsv`,
   `summary.txt`, `adapter_hits.tsv`.
+* **Short candidates** go to `adapter_short_candidates.tsv`. Optional
+  `--adapter-junction-review` writes `adapter_junction_candidates.tsv`.
+* **Linear mode** runs GX independently for each haplotype. See
+  `linear_status.tsv`, `linear_intervals.tsv` and `gx_linear/` under `qc2/`.
 * **Note** FCS-GX is only fast when the whole ~470 GiB database is resident in
   memory. `docs/DEPLOY.md` §5.3 explains what to check before starting.
 
 ### 7. `pgqc qc3` — graph vs assembly consistency
 
 ```bash
-pgqc qc3 --metadata $META --config $CFG --outdir $OUT --score-engine hybrid
+pgqc qc3 --metadata "$META" --config "$CFG" --outdir "$OUT" --score-engine hybrid
 ```
 
 * **Needs** `vg`, `samtools`, `sourmash`, `kmc`, `kmc_tools`.
@@ -233,7 +252,7 @@ pgqc qc3 --metadata $META --config $CFG --outdir $OUT --score-engine hybrid
 ### 8. `pgqc report` — aggregate
 
 ```bash
-pgqc report --outdir $OUT --max-table-rows 500
+pgqc report --outdir "$OUT" --max-table-rows 500
 ```
 
 * **Reads only** what the modules wrote; runs no QC, needs no metadata.
@@ -243,7 +262,7 @@ pgqc report --outdir $OUT --max-table-rows 500
 Or run everything in order:
 
 ```bash
-pgqc run --metadata $META --config $CFG --outdir $OUT
+pgqc run --metadata "$META" --config "$CFG" --outdir "$OUT"
 ```
 
 `--until MODULE` stops early; the report is still written and the modules past
@@ -257,61 +276,63 @@ invalidates it.
 ## The `defective` variant
 
 ```bash
-python3 data/example/make_example.py \
-    --outdir    /disk/gulin/guoxin/result/example_defective \
-    --reference /disk/gulin/guoxin/data/chm13_v2.0.fa \
-    --foreign   /disk/gulin/guoxin/data/contam_multi_species_chroms.fa \
+pgqc-example \
+    --outdir    "$PWD/example_defective" \
+    --reference /srv/pgqc/data/chm13_v2.0.fa \
+    --foreign   /srv/pgqc/data/contam_multi_species_chroms.fa \
     --region    chr1:1000000-1100000 \
-    --data-dir  /disk/gulin/guoxin/data \
-    --code-dir  /disk/gulin/guoxin/code \
-    --gx-dist   /home1/gulin/code/fcs-gx/dist \
+    --data-dir  /srv/pgqc/data \
+    --code-dir  /srv/pgqc/code \
+    --gx-dist   /opt/fcs-gx/dist \
     --variant   defective
 ```
 
-Eight defects, one per QC point, each planted in exactly one place so a
-reported problem is attributable. `PLANTED.tsv` records them:
+The generator records six local defects and one optional foreign insert in `PLANTED.tsv`.
 
 | planted | where | meant to exercise |
 | :--- | :--- | :--- |
 | segment `8` in no link and no path | `graph.gfa` | `stats` isolated nodes |
-| self-loop on segment `7` | `graph.gfa` | `stats` self-loop fraction |
+| self-loop on segment `9` | `graph.gfa` | `stats` self-loop fraction |
 | reference FASTA 10% shorter | `reference.fa` | `validate` reference length |
-| `HG3#1#chr1` is 150 bp | `graph.gfa` | `qc5` short sequence |
-| HG3 haploid size is 150 bp | `metadata.yaml` | `qc4` genome size |
+| `HG3#1#short` is 150 bp | `graph.gfa` | `qc5` short sequence |
+| HG3 total is about 75% of the expected length | `graph.gfa` | `qc4` genome size |
 | `HG1_h1.fa` holds both HG1 alleles | `HG1_h1.fa` | `qc3` length ratio |
-| 20 kb of *E. coli* as segment `10` on `HG2#2` | `graph.gfa` | `qc1` containment, `qc2` foreign sequence |
+| 35 kb of *E. coli* as segment `10` on `HG2#2` | `graph.gfa` | `qc1` containment, `qc2` foreign sequence |
 
-The foreign insert is a real *E. coli* window, not synthetic sequence, and the
-generator picks the candidate window with the highest k-mer complexity
-(distinct 31-mers per position), refusing anything under 0.85. That matters: a
-tandem repeat or a low-complexity tract would be invisible to both the
-containment sketch and FCS-GX, so planting one would make QC1 and QC2 look
-broken for a reason that has nothing to do with the QC. The chosen window and
-its complexity are written into `PLANTED.tsv`.
-
-It is spliced into the graph as segment `10`, linked `4 → 10 → 5` and walked by
+The generator selects an unambiguous, high-complexity window from the supplied FASTA. The 35 kb insert takes up 25.9% of the edited 135 kb haplotype. It is spliced into the graph as segment `10`, linked `4 → 10 → 5` and walked by
 `HG2#2`, so it is part of the submitted assembly rather than something appended
 to a FASTA afterwards. `HG2_h2.fa` is written to match that path, because QC3
 compares the two.
 
-Without `--foreign` the other six defects are still planted and `PLANTED.tsv`
-says explicitly that the QC1/QC2 one was not — a dataset whose manifest claims
-a defect it does not contain is worse than no defect.
+### Check a run against the planted events
 
-**Check the report against `PLANTED.tsv`**, rather than against expectations:
-it states what the generator did, not what pgqc says about it. A step that
-does not report its planted defect is worth investigating — either the
-threshold does not catch it, or the step did not run.
+Use separate output directories for each variant. The following commands assume Bash and the defective dataset generated above. Run the clean control with `EX="$PWD/example"`, expect both commands to exit 0, and use `--variant clean` for the checker.
+
+```bash
+EX="$PWD/example_defective"
+common=(--metadata "$EX/metadata.yaml" --config "$EX/config.yaml" --outdir "$EX/out" --threads 4)
+validation=0
+pgqc validate "${common[@]}" || validation=$?
+test "$validation" = 1 || exit 1
+result=0
+pgqc run "${common[@]}" || result=$?
+test "$result" = 2 || exit 1
+pgqc-check-example --variant defective --require-preflight --outdir "$EX/out"
+```
+
+The checker requires a complete run, real GX products, and the full set of expected findings. It returns 0 on success and writes a JSON audit. In custom reference mode, if `--foreign` is omitted the generator looks for `contam_multi_species_chroms.fa` under `--data-dir`. A missing custom panel or `--no-foreign` produces a partial example, which cannot pass the full check.
+
+QC1 containment and identification are separate outcomes. A 35 kb insert can lower containment enough to fail while Sylph supplies no reliable genus. To test naming as well, generate a fresh dataset using `--region chr1:1000000-4000000 --foreign-length 1000000` with the same source panel. Add `--require-genus Escherichia` to the checker. The result depends on the selected sequence and database version.
 
 ## Exit codes
 
 | code | meaning |
 | :--- | :--- |
-| 0 | everything PASS (or NA) |
+| 0 | one or more PASS, all remaining checks PASS or NA |
 | 1 | at least one WARN, no FAIL |
-| 2 | at least one FAIL |
-| 3 | the run itself broke (missing input, tool crash) |
-| 4 | every check SKIPPED / NA |
+| 2 | at least one FAIL, including a recorded tool failure |
+| 3 | startup error such as invalid metadata or configuration |
+| 4 | incomplete or no applicable results, with no WARN or FAIL |
 
 Statuses are only ever PASS / WARN / FAIL / SKIPPED / NA. A check that could
 not run is never reported as a pass.

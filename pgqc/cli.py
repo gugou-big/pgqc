@@ -1,12 +1,7 @@
 """pgqc command-line interface.
 
 One subcommand per quality-control point, plus ``run`` for the whole pipeline.
-Shared options are attached to every subcommand rather than only to the parser
-root, so ``pgqc qc2 --threads 8`` works as well as ``pgqc --threads 8 qc2``.
-
-Stage 1 delivered the skeleton; stages 2-4 wired the modules in, so every
-command parses, resolves its inputs and runs its checks.  ``report`` is still
-a stub until stage 5.
+Place shared options after the command, for example ``pgqc qc2 --threads 8``.
 """
 
 from __future__ import annotations
@@ -41,11 +36,11 @@ NEEDS_METADATA = {"validate", "prepare", "stats", "qc1", "qc2", "qc3", "qc4",
 
 _EPILOG = """\
 exit codes:
-  0  all checks PASS
+  0  one or more PASS, remaining checks PASS or NA
   1  at least one WARN, no FAIL
-  2  at least one FAIL
-  3  the run itself failed (missing input, tool crash)
-  4  every check was SKIPPED or NA
+  2  at least one FAIL, including a recorded module or tool failure
+  3  command could not start (invalid metadata, settings or inputs)
+  4  incomplete or no applicable checks, no FAIL or WARN
 
 environment overrides:
   PGQC_<SECTION>_<KEY>   e.g. PGQC_QC2_MIN_RANK=cross_class
@@ -119,25 +114,28 @@ def build_parser() -> argparse.ArgumentParser:
     # ── qc1..qc5 ─────────────────────────────────────────────────────────
     s = sub.add_parser("qc1", help="species identity (containment + sylph)")
     _common(s)
+    _qc1_sylph(s)
     s.add_argument("--skip-taxid", action="append", default=None, metavar="TAXID",
-                   help="taxid to ignore in the sylph report (repeatable)")
+                   help="reserved compatibility option, recorded as NA without filtering")
     s.add_argument("--top-k", type=int, default=None, help="top hits per database")
     s.add_argument("--rank-level", default=None, choices=["genus", "species", "family"],
-                   help="taxonomic level the verdict is made at (default: genus)")
+                   help="genus verdict with species for reference. Family is unavailable")
 
     s = sub.add_parser("qc2", help="foreign contamination (FCS-GX)")
     _common(s)
-    s.add_argument("--mode", default=None, choices=["probe", "merge"],
-                   help="probe (default) or merge; merge is only valid without a reference path")
+    _qc2_mode(s)
     s.add_argument("--probe-length", type=int, default=None, metavar="BP",
-                   help="target probe length (default 5000; shorter probes detect shorter inserts "
-                        "but give a less stable coverage estimate)")
+                   help="total flanking context in bp (default 5000, 2500 per side)")
     s.add_argument("--probe-mode", default=None, choices=["allele", "haplotype"])
     s.add_argument("--min-rank", default=None,
                    choices=["cross_domain", "cross_kingdom", "cross_phylum", "cross_class",
                             "cross_order", "within_order", "within_family"],
                    help="minimum taxonomic distance to report (default: cross_phylum)")
-    s.add_argument("--thresholds", metavar="YAML", help="calibrated threshold file")
+    s.add_argument("--thresholds", metavar="TSV", help="per-rank thresholds (tab-separated)")
+    s.add_argument("--min-variant-overlap-bp", type=int, metavar="BP",
+                   help="minimum overlap with the carried allele (default 1000)")
+    s.add_argument("--report-min-coverage", type=float, metavar="FRACTION",
+                   help="minimum taxon coverage of a GX report segment (default 0.5)")
 
     s = sub.add_parser("qc3", help="graph vs assembly consistency")
     _common(s)
@@ -161,6 +159,8 @@ def build_parser() -> argparse.ArgumentParser:
     # ── run ──────────────────────────────────────────────────────────────
     s = sub.add_parser("run", help="run the whole pipeline in order")
     _common(s)
+    _qc2_mode(s)
+    _qc1_sylph(s)
     s.add_argument("--until", default="report", choices=PIPELINE,
                    help="stop after this module (default: %(default)s); the "
                         "report is always written, and modules past this "
@@ -189,6 +189,27 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _qc2_mode(parser):
+    parser.add_argument("--mode", "--qc2-mode", choices=["probe", "linear", "merge"],
+                        help="QC2 screening. Choose probe (default) or one linear GX run per "
+                             "haplotype. The legacy merge alias also runs separately.")
+    parser.add_argument("--adapter-short-review", action=argparse.BooleanOptionalAction,
+                        default=None, help="collect exact 28–49 bp UniVec matches separately "
+                        "when the first tier starts at 50 bp (default on)")
+    parser.add_argument("--adapter-short-min", type=int, metavar="BP",
+                        help="minimum length for exact review candidates (20–49, default 28). "
+                             "Shorter matches are more common in unspiked backgrounds.")
+    parser.add_argument("--adapter-junction-review", action=argparse.BooleanOptionalAction,
+                        default=None, help="also check exact short matches across single 0M GFA links "
+                        "(extra graph pass and temporary disk space, default off)")
+
+
+def _qc1_sylph(parser):
+    parser.add_argument("--sylph-min-count-correct", type=int, metavar="N",
+                        help="minimum count for Sylph coverage correction in eukaryote "
+                             "profiles (1 for sparse data, 3 for the stricter setting)")
+
+
 def _resolve_config(args: argparse.Namespace,
                     argv: Optional[List[str]] = None) -> Dict[str, Any]:
     cfg = config_mod.load(getattr(args, "config", None))
@@ -202,8 +223,15 @@ def _resolve_config(args: argparse.Namespace,
         cfg["report"]["lang"] = args.lang
     # command-line overrides of config values
     for arg, dotted in (("rank_level", "qc1.rank_level"), ("top_k", "qc1.top_k"),
+                        ("sylph_min_count_correct", "qc1.sylph_min_count_correct"),
+                        ("adapter_short_review", "qc2.adapter_short_review"),
+                        ("adapter_short_min", "qc2.adapter_short_min"),
+                        ("adapter_junction_review", "qc2.adapter_junction_review"),
                         ("mode", "qc2.mode"), ("probe_length", "qc2.probe_length"),
                         ("probe_mode", "qc2.probe_mode"), ("min_rank", "qc2.min_rank"),
+                        ("thresholds", "qc2.thresholds"),
+                        ("min_variant_overlap_bp", "qc2.min_variant_overlap_bp"),
+                        ("report_min_coverage", "qc2.report_min_coverage"),
                         ("score_engine", "qc3.score_engine"),
                         ("short_threshold", "qc5.short_threshold_bp")):
         v = getattr(args, arg, None)
@@ -216,7 +244,39 @@ def _resolve_config(args: argparse.Namespace,
         cfg["prepare"]["keep_fa"] = True
     if getattr(args, "max_table_rows", None) is not None:
         cfg["report"]["max_table_rows"] = int(args.max_table_rows)
+    if args.command in ("qc1", "run"):
+        minimum = cfg["qc1"]["sylph_min_count_correct"]
+        if isinstance(minimum, bool) or not isinstance(minimum, int) or minimum < 1:
+            raise ValueError("qc1.sylph_min_count_correct must be a positive integer")
+    if _uses_qc2(args):
+        q2 = cfg["qc2"]
+        if not isinstance(q2["adapter_short_review"], bool):
+            raise ValueError("qc2.adapter_short_review must be true or false")
+        floor = q2["adapter_short_min"]
+        if isinstance(floor, bool) or not isinstance(floor, int) or not 20 <= floor < 50:
+            raise ValueError("qc2.adapter_short_min must be an integer between 20 and 49 bp")
+        if not isinstance(q2["adapter_junction_review"], bool):
+            raise ValueError("qc2.adapter_junction_review must be true or false")
+        if q2["adapter_match_mode"] == "tiered":
+            from .scripts.vector_tiered import parse_tiers
+            parse_tiers(q2["adapter_tiers"])
+        can_review = (q2["adapter_match_mode"] == "tiered" and q2["adapter_short_review"]
+                      and parse_tiers(q2["adapter_tiers"])[0][0] == 50)
+        if q2["adapter_junction_review"] and not can_review:
+            raise ValueError("adapter junction review requires short review and a 50 bp first tier")
+        if getattr(args, "adapter_short_min", None) is not None and not can_review:
+            raise ValueError("--adapter-short-min requires short review and a 50 bp first tier")
+        if not 0 <= float(q2["report_min_coverage"]) <= 1:
+            raise ValueError("qc2.report_min_coverage must be between 0 and 1")
+        if int(q2["min_variant_overlap_bp"]) < 0 or int(q2["probe_length"]) < 2:
+            raise ValueError("QC2 needs non-negative overlap and a probe length of at least 2")
     return cfg
+
+
+def _uses_qc2(args: argparse.Namespace) -> bool:
+    return args.command == "qc2" or (
+        args.command == "run" and "qc2" not in (args.skip or [])
+        and PIPELINE.index(args.until) >= PIPELINE.index("qc2"))
 
 
 def _load_metadata(args: argparse.Namespace):
@@ -245,12 +305,99 @@ def _plan(args: argparse.Namespace, cfg: Dict[str, Any], module: str) -> Dict[st
         plan["n_samples"] = len(md.samples)
         plan["has_reference"] = md.has_reference
         plan["naming"] = md.scheme().describe()
-        plan["params"] = _module_params(module, cfg, md)
+        plan["params"] = _module_params(module, cfg, md, args)
     return plan
 
 
-def _module_params(module: str, cfg: Dict[str, Any], md) -> Dict[str, Any]:
+def _module_params(module: str, cfg: Dict[str, Any], md, args=None) -> Dict[str, Any]:
     """Parameters whose change must invalidate a finished module."""
+    params = _module_settings(module, cfg, md)
+    if module not in NEEDS_METADATA or module == "run":
+        return params
+    files = [md.path, md.resolve(md.graph_file)]
+    if module == "prepare":
+        params["no_vcf"] = bool(getattr(args, "no_vcf", False))
+        params["sketch_only"] = bool(getattr(args, "sketch_only", False))
+        files.append(getattr(args, "rgfa_walks", None))
+    if module == "validate":
+        params["skip_resources"] = bool(getattr(args, "skip_resources", False))
+        params["databases"] = cfg.get("databases", {})
+        params["qc1"] = cfg.get("qc1", {})
+        params["qc2"] = cfg.get("qc2", {})
+    if md.reference_fasta:
+        files.append(md.resolve(md.reference_fasta))
+    if md.samples_file:
+        files.append(md.resolve(md.samples_file))
+    if module in ("qc1", "qc2", "qc3", "qc4", "qc5", "stats"):
+        params["prepare"] = cfg["prepare"]
+    if module in ("qc1", "validate"):
+        external = cfg["qc1"].get("reference_fasta")
+        files.extend(external if isinstance(external, list) else [external])
+        files.extend(cfg["qc1"].get("taxonomy_" + name) for name in ("gtdb", "euk", "viral"))
+    if module in ("qc2", "validate"):
+        files.append(cfg["qc2"].get("thresholds"))
+        gx = cfg.get("databases", {}).get("fcs_gx") or ""
+        if gx.endswith(".gxi"):
+            files.append(gx[:-4] + ".gxs")
+    if module in ("qc1", "qc2") and getattr(args, "outdir", None):
+        from .modules._script import prepare_products
+        files.append(os.path.join(args.outdir, "prepare", "prepare_manifest.json"))
+        files.extend(record.get("path") for record in prepare_products(args.outdir).values()
+                     if not (record.get("deleted") or record.get("missing")))
+    if module in ("validate", "qc3"):
+        for assembly in md.assembly_paths().values():
+            files.extend(assembly.values())
+    if module in ("validate", "qc1", "qc2", "qc4"):
+        files.extend(cfg.get("databases", {}).values())
+    # A changed reference, threshold TSV or metadata file can retain its name.
+    # Avoid hashing multi-GB assemblies just to check a checkpoint.
+    stamps = {}
+    for path in files:
+        if not path or not isinstance(path, str):
+            continue
+        path = os.path.abspath(path)
+        try:
+            st = os.stat(path)
+        except OSError:
+            stamps[path] = None
+        else:
+            stamps[path] = [st.st_size, st.st_mtime_ns]
+    params["input_stamps"] = stamps
+    params["tools"] = cfg.get("tools", {})
+    params["pgqc_version"] = __version__
+    return params
+
+
+def _products(module: str, result: ModuleResult, outdir: str) -> List[str]:
+    """Record persistent products of a successful step for checkpoint reuse."""
+    metrics = result.metrics
+    files = []
+    if module == "prepare" and "manifest" in metrics:
+        files.append(os.path.join(outdir, module, "prepare_manifest.json"))
+        for product in metrics["manifest"].get("products", {}).values():
+            if not (product.get("deleted") or product.get("missing")):
+                files.append(product.get("path"))
+    if module == "qc1":
+        if metrics.get("containment"):
+            files.append(os.path.join(outdir, module, "qc1_containment.tsv"))
+        if metrics.get("species"):
+            files.append(os.path.join(outdir, module, "qc1_species.tsv"))
+    if module == "qc2":
+        files.extend(metrics.get("linear_outputs", []))
+        files.append(metrics.get("adapter_short_candidates"))
+        files.append(metrics.get("adapter_junction_candidates"))
+        files.extend(metrics.get("report_outputs", {}).values())
+        for key in ("metadata", "fasta"):
+            files.append(metrics.get("probes", {}).get(key))
+        if metrics.get("report_outputs"):
+            files.extend(os.path.join(outdir, module, f) for f in ("gx_hits.tsv", "gx_out_report.tsv"))
+        if any(f.check_id == "QC2.ADAPTER" and f.status in (Status.PASS, Status.WARN)
+               for f in result.findings):
+            files.append(os.path.join(outdir, module, "adapter_hits.tsv"))
+    return [os.path.abspath(p) for p in files if isinstance(p, str) and p]
+
+
+def _module_settings(module: str, cfg: Dict[str, Any], md) -> Dict[str, Any]:
     if module == "prepare":
         return {"prepare": cfg["prepare"], "graph_file": md.resolve(md.graph_file),
                 "naming": md.scheme().describe(), "n_samples": len(md.samples)}
@@ -400,6 +547,12 @@ def _run_and_record(module: str, args: argparse.Namespace,
         return _run_module(module, args, cfg, logger, ckpt)
 
     outdir = os.path.abspath(args.outdir)
+    if module == "prepare":
+        # A new prepare replaces the data consumed by every downstream check.
+        # Never reuse a prior check just because its own flags did not change.
+        for other in _QC_MODULES:
+            if other != "prepare" and other in ckpt.modules:
+                ckpt.invalidate(other)
     ckpt.start(module, params)
     crashed = ""
     try:
@@ -417,16 +570,57 @@ def _run_and_record(module: str, args: argparse.Namespace,
         os.makedirs(os.path.join(outdir, module), exist_ok=True)
         res.write_json(os.path.join(outdir, module, "summary.json"))
         outputs.append(os.path.join(module, "summary.json"))
+        outputs.extend(_products(module, res, outdir))
     if crashed:
         # The result file exists so the report can explain the failure, but the
         # module is NOT done: --resume must rerun it, not skip a crash.
         ckpt.fail(module, crashed)
+    elif any(f.reason_code in {"E_TOOL_FAILED", "W_SKETCH_FAILED", "W_SYLPH_FAILED"}
+             or f.status is Status.SKIPPED for f in res.findings):
+        ckpt.fail(module, "tool failure or incomplete step")
     elif not outputs:
         # nothing was written, so nothing can be verified on reuse
         ckpt.fail(module, "the module produced no result")
     else:
         ckpt.finish(module, outputs=outputs)
     return res
+
+
+def _cached_exit(outdir: str, module: str) -> Optional[int]:
+    """A resumed warning or QC failure retains the exit code of its evidence."""
+    from .report.summary import UnreadableResult, read_result
+    try:
+        result = read_result(os.path.join(outdir, module, "summary.json"))
+        if result.module != module or not result.findings:
+            return None
+        return exit_code(f.status for f in result.findings)
+    except UnreadableResult:
+        return None
+
+
+def _stale_preflight(outdir: str, md, cfg: Dict[str, Any]) -> bool:
+    """Identify validation results for an earlier graph or reference."""
+    from .report.summary import read_record
+    record = read_record(os.path.join(outdir, "logs", "validate.run.json")) or {}
+    params = record.get("params")
+    old = params.get("input_stamps") if isinstance(params, dict) else None
+    if not isinstance(old, dict) or not old:
+        return False  # Older reports may lack a record. Retain their evidence.
+    new = _module_params("validate", cfg, md)["input_stamps"]
+    # Limit this comparison to the actual input data. A new report setting
+    # or CLI option must not make a real preflight warning disappear.
+    inputs = [md.path, md.resolve(md.graph_file)]
+    if md.reference_fasta:
+        inputs.append(md.resolve(md.reference_fasta))
+    if md.samples_file:
+        inputs.append(md.resolve(md.samples_file))
+    for row in md.assembly_paths().values():
+        inputs.extend(row.values())
+    for path in inputs:
+        path = os.path.abspath(path)
+        if path not in old or old[path] != new.get(path):
+            return True
+    return False
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -447,11 +641,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         cfg = _resolve_config(args)
-    except (OSError, ValueError, ImportError) as exc:
+        if _uses_qc2(args) and cfg["qc2"].get("mode") == "probe" and cfg["qc2"].get("thresholds"):
+            from .scripts.qc2_pan_fcs_report import read_thresholds
+            read_thresholds(cfg["qc2"]["thresholds"])
+    except (OSError, ValueError, TypeError, ImportError) as exc:
         print(f"pgqc {args.command}: configuration error: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
     outdir = os.path.abspath(args.outdir)
+    args.outdir = outdir  # a manifest must also work from a different cwd
     os.makedirs(outdir, exist_ok=True)
     # Record the pgqc invocation, not the interpreter's argv: when main() is
     # called in-process (tests, a Python API) sys.argv belongs to something else
@@ -471,12 +669,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return EXIT_ERROR
 
     logger.record_params(plan.get("params", {}))
-    logger.record_tools({
+    commands = {
         "vg": ["vg", "version"], "odgi": ["odgi", "version"],
         "bcftools": ["bcftools", "--version"], "samtools": ["samtools", "--version"],
         "sourmash": ["sourmash", "--version"], "sylph": ["sylph", "--version"],
-        "kmc": ["kmc"], "gx": ["gx", "--version"],
-    })
+        "kmc": ["kmc"], "gx": ["gx", "--help"],
+    }
+    logger.record_tools({role: [cfg["tools"].get(role) or cmd[0], *cmd[1:]]
+                         for role, cmd in commands.items()})
 
     if getattr(args, "dry_run", False):
         logger.info("dry run: plan only")
@@ -503,13 +703,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             logger.close(EXIT_ERROR)
             return EXIT_ERROR
         stopped_at = ""
+        args._stale_preflight = _stale_preflight(outdir, md, cfg)
+        if args._stale_preflight:
+            logger.warning("validate: inputs have changed. Run pgqc validate again for a current preflight.")
+        args._included = []
         for module in modules:
-            params = _module_params(module, cfg, md) if module in NEEDS_METADATA \
+            params = _module_params(module, cfg, md, args) if module in NEEDS_METADATA \
                 else {}
-            if args.resume and ckpt.is_done(module, params):
-                logger.info("%s: already done with matching parameters, skipping",
-                            module)
-                continue
+            if not stopped_at and module != "report":
+                args._included.append(module)
+            if not stopped_at and args.resume and ckpt.is_done(module, params):
+                cached = _cached_exit(outdir, module)
+                if cached is not None:
+                    logger.info("%s: reusing previous result (exit %d)", module, cached)
+                    if args.stop_on_fail and cached == exit_code([Status.FAIL]):
+                        stopped_at = module
+                    continue
             if stopped_at:
                 # --stop-on-fail was given and an earlier module failed.
                 # Running the next QC module would spend hours on results that
@@ -549,7 +758,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         from .report import summary as summary_mod
         entries, records = summary_mod.collect(
             outdir, modules=[m for m in PIPELINE if m != "report"],
-            optional=["validate"])
+            optional=["validate"], included=args._included,
+            excluded_modules=["validate"] if args._stale_preflight else [])
         payload = summary_mod.build_summary(entries, records,
                                             {"outdir": outdir})
         _print_json(payload)
@@ -559,10 +769,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     ckpt = Checkpoint(outdir)
     params = plan.get("params") or {}
     if args.resume and ckpt.is_done(args.command, params):
-        logger.info("%s: already done with matching parameters, skipping",
-                    args.command)
-        logger.close(EXIT_OK)
-        return EXIT_OK
+        cached = _cached_exit(outdir, args.command)
+        if cached is not None:
+            logger.info("%s: reusing previous result (exit %d)", args.command, cached)
+            logger.close(cached)
+            return cached
     if args.resume:
         logger.debug("%s: not reused: %s", args.command,
                      ckpt.why_not_reused(args.command, params))

@@ -419,9 +419,7 @@ def _report_findings(parsed: Dict[str, Any], cfg: Dict[str, Any], kind: str,
                     f"{check_id}.SHORT", Status.FAIL, "E_SHORT_SEQUENCE", lang,
                     sample=row.get("sample", ""), observed=observed,
                     threshold=threshold,
-                    detail=f"ploidy {ploidy}: path {row.get('path','')} is "
-                           f"{row.get('length','')} long, under the "
-                           f"{threshold_text} threshold"))
+                    detail=f"{row.get('path','')} ({ploidy}n)"))
         else:
             out.append(_plain(
                 f"{check_id}.SHORT", Status.PASS,
@@ -456,9 +454,7 @@ def _report_findings(parsed: Dict[str, Any], cfg: Dict[str, Any], kind: str,
                 f"{check_id}.GENOME", Status.FAIL, "E_GENOME_SIZE", lang,
                 sample=row.get("sample", ""), observed=observed,
                 threshold=allowed,
-                detail=f"ploidy {ploidy}: sample {row.get('sample','')} genome "
-                       f"size is {flag} (normalised length {observed}; accepted "
-                       f"range {allowed})"))
+                detail=f"{flag} ({ploidy}n)"))
     if n_normal:
         out.append(_plain(
             f"{check_id}.GENOME", Status.PASS,

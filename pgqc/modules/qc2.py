@@ -7,18 +7,13 @@ Two ways to ask FCS-GX, and they are not interchangeable:
     -- a variant allele with fixed flank on both sides -- for every variant, FCS-GX
     is run on the probes, and ``qc2_pan_fcs_report`` turns the hits into genome
     intervals.  A short insertion keeps its own probe, so it is not diluted by
-    the rest of the genome.  This is the path the thresholds were calibrated on.
+    the rest of the genome.  These screening defaults have limited sensitivity
+    to short insertions and close relatives.
 
-``merge`` (fallback only)
-    No reference path: every haplotype is handed to ``run_gx`` as one sequence.
-    A short insert is then a small fraction of a whole-genome sequence and its
-    coverage does not reach the threshold, so sensitivity is structurally lower.
-    Design D6 makes it a fallback rather than a fast mode: the tool knows there
-    is no reference path and says so (``W_LOW_SENSITIVITY_MODE``), and the
-    strongest status a merge run can reach is WARN.
-
-Asking for ``merge`` while a reference path exists is refused
-(``E_MERGE_MODE_REQUIRES_NO_REFERENCE``) rather than silently honoured.
+``linear``
+    Screen each haplotype in a separate run_gx invocation. This is also the
+    fallback when no reference is declared. The legacy merge spelling runs
+    the same per-haplotype screen. Action intervals require review.
 
 Settings with no implementation behind them are reported, not ignored: a
 ``min_rank`` whose threshold was never calibrated (``cross_order``) reports NA
@@ -31,9 +26,11 @@ when a UniVec database is configured.
 
 from __future__ import annotations
 
+import csv
 import gzip
 import os
 import shutil
+from pathlib import Path
 import subprocess
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -41,11 +38,11 @@ from .. import runner
 from ..metadata import Metadata
 from ..naming import make_stem
 from ..status import Finding, ModuleResult, Status
+from . import _linear
 from . import _script as S
 
-#: ranks whose threshold was never calibrated -- the calibration set had no
-#: positive samples, so recall is 0 and a clean result proves nothing.
-_UNCALIBRATED_RANKS = ("cross_order",)
+#: Exploratory ranks with limited sensitivity in the human chr10 simulations.
+_UNCALIBRATED_RANKS = ("cross_order", "within_order", "within_family")
 
 #: FCS-GX ``--div`` is a division assertion, species dependent.  Only set as a
 #: default hint in the message; the config must give it.
@@ -223,30 +220,34 @@ def _missing(tools: Dict[str, str], *roles: str) -> List[str]:
 
 def _decide_mode(md: Metadata, q2: Dict[str, Any], findings: List[Finding],
                  lang: str) -> Optional[str]:
-    """``"probe"`` / ``"merge"``, or ``None`` when the request is refused."""
-    requested = str(q2.get("mode", "probe"))
+    """Return ``probe`` / ``linear``, or ``None`` for a refused request."""
+    requested = str(q2.get("mode", "probe")).strip().lower()
     has_reference = bool(md.reference_name)
 
     if requested == "merge":
-        if has_reference:
-            findings.append(_f(
-                "QC2.MODE", Status.FAIL, "E_MERGE_MODE_REQUIRES_NO_REFERENCE",
-                lang, observed=md.reference_name,
-                detail="the graph declares reference path "
-                       f"'{md.reference_name}', so probe mode must be used; "
-                       "merge-mode sensitivity is too low to be a choice"))
-            return None
-        return "merge"
+        findings.append(_plain(
+            "QC2.MODE", Status.WARN,
+            "qc2.mode 'merge' is deprecated; use 'linear' instead",
+            observed="merge", threshold="linear"))
+        requested = "linear"
+
+    if requested not in {"probe", "linear"}:
+        findings.append(_plain(
+            "QC2.MODE", Status.FAIL,
+            f"unknown QC2 mode '{requested}'",
+            observed=requested, threshold="probe or linear",
+            action="Set qc2.mode to 'probe' or 'linear'"))
+        return None
+
+    if requested == "linear":
+        return "linear"
 
     if not has_reference:
         findings.append(_f(
             "QC2.MODE", Status.WARN, "W_LOW_SENSITIVITY_MODE", lang,
-            observed=requested, threshold="merge",
-            detail="no reference path is declared, so QC2 fell back to merge "
-                   "mode; short insertions (under about 5 kb) are diluted by "
-                   "the whole-genome sequence and are much less likely to be "
-                   "detected"))
-        return "merge"
+            observed=requested, threshold="linear",
+            detail="No reference path was declared. QC2 uses one GX run per haplotype."))
+        return "linear"
 
     return "probe"
 
@@ -264,8 +265,9 @@ def _flank_for(probe_length: int) -> int:
     return max(1, int(probe_length) // 2)
 
 
-def _median_probe_length(meta_gz: str, limit: int = 50_000) -> Optional[int]:
-    """Median ``sequence_length`` over the first ``limit`` rows of the metadata."""
+def _median_probe_length(meta_gz: str, limit: int = 50_000, *,
+                         flanks_only: bool = False) -> Optional[int]:
+    """Median total length or flanking context, excluding the variable ALT."""
     if not os.path.exists(meta_gz):
         return None
     op = gzip.open if meta_gz.endswith(".gz") else open
@@ -276,14 +278,25 @@ def _median_probe_length(meta_gz: str, limit: int = 50_000) -> Optional[int]:
             if "sequence_length" not in header:
                 return None
             idx = header.index("sequence_length")
+            if flanks_only:
+                if not {"variant_region_start", "variant_region_end"} <= set(header):
+                    return None
+                left = header.index("variant_region_start")
+                right = header.index("variant_region_end")
             for i, line in enumerate(fh):
                 if i >= limit:
                     break
                 parts = line.rstrip("\n").split("\t")
                 if idx < len(parts):
                     try:
-                        lengths.append(int(parts[idx]))
-                    except ValueError:
+                        n = int(parts[idx])
+                        if flanks_only:
+                            a, b = int(parts[left]), int(parts[right])
+                            if not 0 <= a <= b <= n:
+                                continue
+                            n -= b - a
+                        lengths.append(n)
+                    except (ValueError, IndexError):
                         continue
     except (OSError, EOFError):
         return None
@@ -368,21 +381,26 @@ def _step_probes(md: Metadata, cfg: Dict[str, Any], outdir_root: str,
             f"package '{dep}'",
             action=f"Install it (pip install {dep} / conda install {dep})"))
         return None
-    if res.returncode != 0 or not os.path.exists(probes_fa):
+    if res.returncode != 0 or not all(os.path.isfile(p) for p in (probes_fa, probes_meta)):
         findings.append(_f(check, Status.FAIL, "E_TOOL_FAILED", lang,
                            observed="qc2_vcf_to_fcs_gx_probes",
                            detail=f"exit {res.returncode}: {res.tail(4)}"))
         return None
 
     measured = _median_probe_length(probes_meta)
-    if measured and abs(measured - probe_length) > 0.2 * probe_length:
+    if measured is None:
+        findings.append(_plain(
+            check, Status.NA,
+            "No usable variant probes were produced. GX has no sequence to screen.",
+            action="Check the VCF, phasing and variant filters in the probe log."))
+        return None
+    context = _median_probe_length(probes_meta, flanks_only=True)
+    if context is not None and abs(context - 2 * flank) > 0.2 * (2 * flank):
         findings.append(_plain(
             check, Status.WARN,
-            f"probes have a median length of {measured} bp, not the requested "
-            f"{probe_length} bp (flank {flank} bp per side plus the allele)",
-            observed=measured, threshold=probe_length,
-            action="Adjust qc2.probe_length so the measured median is the "
-                   "length you want"))
+            f"Median flanking context is {context} bp across both sides of the variant.",
+            observed=context, threshold=2 * flank,
+            action="Check contig boundaries and the available flanking sequence."))
     findings.append(_plain(
         check, Status.PASS,
         f"probes built: median {measured or '?'} bp "
@@ -392,7 +410,7 @@ def _step_probes(md: Metadata, cfg: Dict[str, Any], outdir_root: str,
 
 
 def _run_gx_pipeline(cmd_a: Sequence[str], cmd_b: Sequence[str], infile: str,
-                     outfile: str, logdir: str, label: str
+                     outfile: str, logdir: str, label: str, threads: Optional[int] = None
                      ) -> Tuple[int, str]:
     """``gx split-fasta | gx align`` with the probe FASTA on stdin.
 
@@ -403,16 +421,29 @@ def _run_gx_pipeline(cmd_a: Sequence[str], cmd_b: Sequence[str], infile: str,
     os.makedirs(logdir, exist_ok=True)
     log_path = os.path.join(logdir, f"{label}.cmd.log")
     op = gzip.open if infile.endswith(".gz") else open
-    with op(infile, "rb") as src, open(outfile, "wb") as dst, \
-            open(log_path, "w", encoding="utf-8") as log:
-        p1 = subprocess.Popen(list(cmd_a), stdin=src, stdout=subprocess.PIPE,
-                              stderr=log)
-        p2 = subprocess.Popen(list(cmd_b), stdin=p1.stdout, stdout=dst,
-                              stderr=log)
-        p1.stdout.close()
-        rc2 = p2.wait()
-        rc1 = p1.wait()
-    return (rc2 if rc2 != 0 else rc1), log_path
+    env = dict(os.environ, GX_NUM_CORES=str(threads)) if threads else None
+    # Popen(stdin=gzip.open(...)) passes the compressed file descriptor.
+    # Pump decoded FASTA into the first process with bounded memory instead.
+    with open(log_path, "w", encoding="utf-8") as log:
+        try:
+            with op(infile, "rb") as src, open(outfile, "wb") as dst, \
+                    subprocess.Popen(list(cmd_a), stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=log) as p1:
+                try:
+                    p2 = subprocess.Popen(list(cmd_b), stdin=p1.stdout,
+                                          stdout=dst, stderr=log, env=env)
+                finally:
+                    p1.stdout.close()
+                with p2:
+                    try:
+                        with p1.stdin:
+                            shutil.copyfileobj(src, p1.stdin, 1024 * 1024)
+                    except BrokenPipeError:
+                        return p2.wait() or p1.wait() or 1, log_path
+                return p2.returncode or p1.wait(), log_path
+        except (OSError, EOFError) as exc:
+            print(f"GX pipeline failed for {infile}: {exc}", file=log)
+            return 1, log_path
 
 
 def _step_gx(md: Metadata, cfg: Dict[str, Any], probes_fa: str, outdir: str,
@@ -454,7 +485,7 @@ def _step_gx(md: Metadata, cfg: Dict[str, Any], probes_fa: str, outdir: str,
     rc, log_path = _run_gx_pipeline(
         [tools["gx"], "split-fasta"],
         [tools["gx"], "align", f"--gx-db={gx_db}"],
-        probes_fa, hits, logdir, "gx_align")
+        probes_fa, hits, logdir, "gx_align", int(cfg.get("resources", {}).get("threads") or 1))
     if rc != 0 or not os.path.exists(hits) or os.path.getsize(hits) == 0:
         findings.append(_f(check, Status.FAIL, "E_TOOL_FAILED", lang,
                            observed="gx align",
@@ -504,6 +535,7 @@ def _step_report(md: Metadata, cfg: Dict[str, Any], probes_meta: str,
             "--min-rank", min_rank,
             "--merge-gap", str(int(q2.get("merge_gap", 1000))),
             "--report-min-coverage", str(float(q2.get("report_min_coverage", 0.5))),
+            "--min-variant-overlap-bp", str(int(q2.get("min_variant_overlap_bp", 1000))),
             "--output-clusters", outs["clusters"],
             "--output-intervals", outs["intervals"],
             "--output-samples", outs["samples"],
@@ -528,22 +560,40 @@ def _step_report(md: Metadata, cfg: Dict[str, Any], probes_meta: str,
     return outs
 
 
+def _valid_interval(row: Dict[str, str], sample_key: str, *, probe: bool) -> bool:
+    try:
+        if not row.get(sample_key) or not 0 < int(row["start"]) <= int(row["end"]):
+            return False
+        if probe:
+            return (bool(row.get("chrom") and row.get("s_name"))
+                    and int(row["span_length"]) > 0 and int(row["s_taxid"]) > 0)
+        return True
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def _collect_intervals(samples_tsv: str, min_rank: str, findings: List[Finding],
-                       lang: str, merge_mode: bool = False) -> int:
+                       lang: str, linear_mode: bool = False) -> int:
     """Turn the per-sample interval table into findings.
 
     Returns the number of contaminated rows found.
     """
-    _header, rows = S.read_tsv(samples_tsv)
+    header, rows = S.read_tsv(samples_tsv)
+    required = {"sample", "chrom", "start", "end", "span_length", "s_taxid", "s_name"}
+    if not required.issubset(header) or any(
+            not _valid_interval(r, "sample", probe=True) for r in rows):
+        findings.append(_f("QC2.REPORT", Status.FAIL, "E_TOOL_FAILED", lang,
+                           observed="qc2_pan_fcs_report",
+                           detail="invalid or incomplete samples.tsv"))
+        return 0
     if not rows:
         if min_rank in _UNCALIBRATED_RANKS:
             findings.append(_f(
                 "QC2.CONTAM", Status.NA, "NA_RANK_NOT_CALIBRATED", lang,
                 observed=min_rank,
                 detail=f"no contamination was reported at '{min_rank}', but "
-                       f"this rank was never calibrated (the calibration set "
-                       f"had no positive samples), so this is not evidence of "
-                       f"absence"))
+                       f"the screen has limited sensitivity at this rank and "
+                       f"cannot establish absence"))
         else:
             findings.append(_plain(
                 "QC2.CONTAM", Status.PASS,
@@ -551,160 +601,112 @@ def _collect_intervals(samples_tsv: str, min_rank: str, findings: List[Finding],
                 observed=0))
         return 0
 
-    status = Status.WARN if merge_mode else Status.FAIL
+    status = Status.WARN if linear_mode else Status.FAIL
     for row in rows:
         findings.append(_f(
-            "QC2.CONTAM", status, "CONTAM_CROSS_PHYLUM", lang,
+            "QC2.CONTAM", status,
+            ("W_LINEAR_INTERVAL" if linear_mode else
+             "CONTAM_CROSS_PHYLUM" if min_rank == "cross_phylum" else
+             "CONTAM_BY_RANK"), lang,
             sample=row.get("sample", ""),
             observed=row.get("span_length", ""),
             threshold=min_rank,
-            detail=f"{row.get('span_length', '?')} bp at "
-                   f"{row.get('chrom', '?')}:{row.get('start', '?')}-"
-                   f"{row.get('end', '?')} from {row.get('s_name', '?')} "
-                   f"(taxid {row.get('s_taxid', '?')})"
-                   + (" [merge mode: severity capped at WARN]" if merge_mode
-                      else "")))
+            detail=f"{row.get('chrom', '?')}:{row.get('start', '?')}-"
+                   f"{row.get('end', '?')} · {row.get('s_name', '?')} "
+                   f"(taxid {row.get('s_taxid', '?')})"))
     return len(rows)
 
 
-# ── merge mode ──────────────────────────────────────────────────────────────
+# ── linear mode ─────────────────────────────────────────────────────────────
 
-def _merge_haplotypes(md: Metadata, outdir_root: str, outdir: str,
-                      logdir: str, tools: Dict[str, str],
-                      findings: List[Finding], lang: str) -> Optional[str]:
-    """One FASTA holding every haplotype the metadata declares."""
-    check = "QC2.MERGE"
-    out_fa = os.path.join(outdir, "all_haplotypes.fa")
-    if os.path.exists(out_fa):
-        return out_fa
-
-    parts: List[str] = []
-    gbz = S.product_path(outdir_root, "graph.gbz")
-    by_stem = S.paths_by_stem(outdir_root)
-    for s in md.samples:
-        for hap in (s.haplotypes or [str(h) for h in range(1, (s.ploidy or 1) + 1)]):
-            stem = make_stem(s.name, hap)
-            fa = S.product_path(outdir_root, f"haplotypes/{stem}.fa")
-            if fa is None:
-                names, bp, known = by_stem.get(stem, ([], 0, False))
-                if gbz is None or not names:
-                    findings.append(_plain(
-                        check, Status.SKIPPED,
-                        f"{stem}: no haplotype FASTA and it cannot be "
-                        f"re-extracted",
-                        action="Run 'pgqc prepare --keep-fa' so the sequences "
-                               "are kept"))
-                    return None
-                fa = S.extract_haplotype(gbz, stem, names,
-                                         os.path.join(outdir, f"{stem}.fa"),
-                                         bp, known, logdir, tools["vg"])
-                if fa is None:
-                    findings.append(_f(
-                        check, Status.FAIL, "E_HAPLOTYPE_LENGTH_MISMATCH", lang,
-                        sample=s.name, hap=hap, observed=stem,
-                        detail=f"{stem}: the re-extracted FASTA disagrees with "
-                               f"the path table"))
-                    return None
-                parts.append(fa)
-                continue
-            parts.append(fa)
-
-    if not parts:
-        findings.append(_plain(check, Status.SKIPPED,
-                               "no haplotype FASTA is available to merge"))
-        return None
-
-    with open(out_fa, "wb") as out:
-        for fa in parts:
-            op = gzip.open if fa.endswith(".gz") else open
-            with op(fa, "rb") as fh:
-                shutil.copyfileobj(fh, out)
-    return out_fa
-
-
-def _run_merge(md: Metadata, cfg: Dict[str, Any], outdir_root: str,
-               outdir: str, logdir: str, tools: Dict[str, str],
-               findings: List[Finding], lang: str) -> None:
-    """No reference path: whole-haplotype FASTA -> run_gx -> intervals."""
-    q2 = cfg.get("qc2", {})
-    check = "QC2.MERGE"
-
-    all_fa = _merge_haplotypes(md, outdir_root, outdir, logdir, tools,
-                               findings, lang)
-    if all_fa is None:
-        return
-
-    missing = _missing(tools, "run_gx")
-    if missing:
-        findings.append(_plain(
-            check, Status.SKIPPED,
-            f"merge mode was not run: {', '.join(missing)} not found on PATH",
-            observed=sorted(missing),
-            action="Install FCS-GX (run_gx) and set databases.fcs_gx"))
-        return
-
+def _run_linear(md: Metadata, cfg: Dict[str, Any], outdir_root: str,
+                outdir: str, logdir: str, tools: Dict[str, str],
+                findings: List[Finding], lang: str, *, resume: bool = True) -> Dict[str, int]:
+    """Keep per-haplotype results separate until coordinates have been restored."""
+    check = "QC2.LINEAR"
+    base = Path(outdir)
+    base.mkdir(parents=True, exist_ok=True)
+    stats = dict(haplotypes=0, completed=0, failed=0, intervals=0, reused=0)
+    if _missing(tools, "run_gx"):
+        findings.append(_plain(check, Status.SKIPPED, "run_gx is unavailable",
+                               action="Install FCS-GX and set tools.run_gx"))
+        return stats
     gx_db = str(cfg.get("databases", {}).get("fcs_gx") or "")
-    division = str(q2.get("gx_division") or "")
+    division, _ = _resolve_gx_division(cfg, md, tools)
     if not gx_db or not os.path.exists(gx_db) or not division:
+        findings.append(_plain(check, Status.SKIPPED,
+                               "linear mode needs databases.fcs_gx and a GX division",
+                               action=f"Set databases.fcs_gx and {_DIV_HINT}"))
+        return stats
+    resources = cfg.get("resources", {})
+    paths = S.paths_by_stem(outdir_root)
+    haplotypes = list(_linear.haplotypes(md))
+    if not haplotypes:
+        findings.append(_plain(check, Status.SKIPPED, "no haplotypes to screen"))
+        return stats
+    stats["haplotypes"] = len(haplotypes)
+    interval_rows, mapping, outcomes = [], [], []
+    for index, (stem, sample, hap) in enumerate(haplotypes, 1):
+        try:
+            ids, rows, reused = _linear.screen_one(
+                stem=stem, index=index, root=outdir_root, base=base, paths=paths,
+                tools=tools, logdir=logdir, taxid=md.taxid, division=division,
+                gx_db=gx_db, threads=int(resources.get("threads") or 1),
+                resume=resume, keep=bool(resources.get("keep_intermediate")))
+        except (OSError, EOFError, ValueError, runner.ToolError, csv.Error) as exc:
+            stats["failed"] += 1
+            findings.append(_f(check, Status.FAIL, "E_TOOL_FAILED", lang,
+                               sample=sample, hap=hap, observed=stem, detail=str(exc)))
+            outcomes.append([stem, "failed", ""])
+            continue
+        outcomes.append([stem, "reused" if reused else "completed", len(rows)])
+        stats["completed"] += 1
+        stats["reused"] += int(reused)
+        interval_rows.extend(rows)
+        mapping.extend((key, *v) for key, v in ids.items())
+
+    stats["intervals"] = len(interval_rows)
+    for name, header, data in (
+        (_linear.SEQUENCES, _linear.MAP, mapping),
+        (_linear.INTERVALS, _linear.COLUMNS,
+         ([r[k] for k in _linear.COLUMNS] for r in interval_rows)),
+        ("linear_status.tsv", ("haplotype", "status", "intervals"), outcomes),
+    ):
+        partial = base / (name + ".part")
+        _linear.write_table(partial, header, data)
+        partial.replace(base / name)
+    failed, completed = stats["failed"], stats["completed"]
+    if failed:
         findings.append(_plain(
-            check, Status.SKIPPED,
-            "merge mode needs databases.fcs_gx and qc2.gx_division",
-            observed={"fcs_gx": gx_db, "gx_division": division},
-            action=f"Set databases.fcs_gx and {_DIV_HINT}"))
-        return
-
-    fx_out = os.path.join(outdir, "gx_linear")
-    os.makedirs(fx_out, exist_ok=True)
-    try:
-        runner.run([tools["run_gx"], "--fasta", all_fa,
-                    "--tax-id", str(md.taxid), "--gx-db", gx_db,
-                    "--div", division, "--out-dir", fx_out,
-                    "--out-basename", "all", "--action-report", "true"],
-                   logdir=logdir, label="run_gx", inputs=[all_fa],
-                   outputs=[os.path.join(fx_out, "all.fcs_gx_report.txt")])
-    except runner.ToolError as exc:
-        findings.append(_f(check, Status.FAIL, "E_TOOL_FAILED", lang,
-                           observed="run_gx", detail=str(exc)))
-        return
-
-    gx_report = os.path.join(fx_out, "all.fcs_gx_report.txt")
-    intervals = os.path.join(outdir, "linear_intervals.tsv")
-    try:
-        S.run_script("extract_from_action_report",
-                     ["--report", gx_report, "--contig", "",
-                      "--output", intervals],
-                     logdir, "extract_action_report",
-                     inputs=[gx_report], outputs=[intervals], check=False)
-    except runner.ToolError as exc:
-        findings.append(_f(check, Status.FAIL, "E_TOOL_FAILED", lang,
-                           observed="extract_from_action_report", detail=str(exc)))
-        return
-
-    _header, rows = S.read_tsv(intervals) if os.path.exists(intervals) else ([], [])
-    if not rows:
+            check, Status.WARN,
+            "linear screening was incomplete, so a negative result cannot be interpreted",
+            observed={"completed": completed, "failed": failed,
+                      "haplotypes": len(haplotypes)},
+            action="Resolve the failed haplotype runs and rerun QC2."))
+        if not interval_rows:
+            return stats
+    if not interval_rows:
         findings.append(_f("QC2.CONTAM", Status.WARN, "W_LOW_SENSITIVITY_MODE",
-                           lang, observed="merge", threshold="probe",
-                           detail="merge mode found no foreign sequence; "
-                                  "sensitivity in this mode is lower, so this "
-                                  "is not a pass"))
-        return
+                           lang, observed="linear", threshold="probe",
+                           detail="GX returned no EXCLUDE, TRIM or FIX action. Review short insertions separately."))
+        return stats
 
-    for row in rows:
+    for row in interval_rows:
         start = S.as_int(row.get("start"), 0) or 0
         end = S.as_int(row.get("end"), 0) or 0
         findings.append(_f(
-            "QC2.CONTAM", Status.WARN, "CONTAM_CROSS_PHYLUM", lang,
-            sample=row.get("sample_id", ""), observed=max(0, end - start),
-            threshold="merge",
-            detail=f"{max(0, end - start)} bp at "
-                   f"{start}-{end} [merge mode: severity capped at WARN]"))
+            "QC2.CONTAM", Status.WARN, "W_LINEAR_INTERVAL", lang,
+            sample=row.get("sample_id", ""), observed=max(0, end - start + 1),
+            threshold="linear",
+            detail=f"{row.get('contig', '?')}:{start}-{end}"))
+    return stats
 
 
 # ── adapter / vector scan ───────────────────────────────────────────────────
 
 def _run_adapter(md: Metadata, cfg: Dict[str, Any], outdir_root: str,
                  outdir: str, logdir: str, findings: List[Finding],
-                 lang: str, threads: int) -> None:
+                 lang: str, threads: int, metrics: Optional[Dict[str, Any]] = None) -> None:
     """Scan the graph against UniVec for vector / adapter sequence.
 
     Optional: only when a UniVec database is configured.  ``tiered`` is the
@@ -734,27 +736,50 @@ def _run_adapter(md: Metadata, cfg: Dict[str, Any], outdir_root: str,
         return
 
     db = os.path.join(outdir, "univec.npz")
-    if not os.path.exists(db):
-        try:
-            S.run_script("vector_scan", ["build", "--ref", univec, "-o", db],
-                         logdir, "vector_build", inputs=[univec], outputs=[db])
-        except runner.ToolError as exc:
-            findings.append(_f(check, Status.FAIL, "E_TOOL_FAILED", lang,
-                               observed="vector_scan build", detail=str(exc)))
-            return
+    mode = q2.get("adapter_match_mode", "tiered")
+    floor = q2.get("adapter_short_min", 28)
+    review = False
+    if mode == "tiered":
+        from ..scripts.vector_tiered import DEFAULT_TIERS, parse_tiers
+        tiers = q2.get("adapter_tiers", DEFAULT_TIERS)
+        review = q2.get("adapter_short_review", True) and parse_tiers(tiers)[0][0] == 50
+        if review:
+            tiers = f"{floor}:1.00," + tiers
+    build_args = ["build", "--ref", univec, "-o", db]
+    # A user-supplied FASTA containing only 20-24 bp adapters has no
+    # 25-mers. The actual tiered search builds its own seed index.
+    if review and floor < 25:
+        build_args += ["-k", str(floor)]
+    # An executed QC2 step may have a new UniVec input. Only the whole-step
+    # checkpoint can safely decide to reuse the previous scan.
+    try:
+        S.run_script("vector_scan", build_args,
+                     logdir, "vector_build", inputs=[univec], outputs=[db])
+    except runner.ToolError as exc:
+        findings.append(_f(check, Status.FAIL, "E_TOOL_FAILED", lang,
+                           observed="vector_scan build", detail=str(exc)))
+        return
 
     hits = os.path.join(outdir, "adapter_hits.tsv")
-    args = ["scan", "--db", db, "--gfa", gfa, "--out", hits,
+    candidates = Path(outdir) / "adapter_short_candidates.tsv"
+    junctions = Path(outdir) / "adapter_junction_candidates.tsv"
+    scan_output = hits + ".part" if review else hits
+    args = ["scan", "--db", db, "--gfa", gfa, "--out", scan_output,
             "--min-hits", str(int(q2.get("vector_min_hits", 5))),
             "--min-run", str(int(q2.get("vector_min_run", 0))),
             "--threads", str(threads),
-            "--match-mode", str(q2.get("adapter_match_mode", "exact"))]
-    if q2.get("adapter_match_mode") == "tiered":
-        args += ["--vector-fasta", univec,
-                 "--tiers", str(q2.get("adapter_tiers", "50:0.98,100:0.94,200:0.90"))]
+            "--match-mode", mode]
+    if mode == "tiered":
+        args += ["--vector-fasta", univec, "--tiers", tiers]
+    junction_review = review and q2.get("adapter_junction_review", False)
+    outputs = [scan_output]
+    if junction_review:
+        pending = str(junctions) + ".part"
+        args += ["--junction-out", pending]
+        outputs.append(pending)
     try:
         res = S.run_script("vector_scan", args, logdir, "vector_scan",
-                           inputs=[db, gfa], outputs=[hits], check=False)
+                           inputs=[db, gfa, univec], outputs=outputs, check=False)
     except runner.ToolError as exc:
         findings.append(_f(check, Status.FAIL, "E_TOOL_FAILED", lang,
                            observed="vector_scan scan", detail=str(exc)))
@@ -772,18 +797,71 @@ def _run_adapter(md: Metadata, cfg: Dict[str, Any], outdir_root: str,
                            detail=f"exit {res.returncode}: {res.tail(4)}"))
         return
 
-    _header, rows = S.read_tsv(hits) if os.path.exists(hits) else ([], [])
+    header, rows = S.read_tsv(scan_output) if os.path.exists(scan_output) else ([], [])
+    if not {"seq", "run_len", "sources"}.issubset(header):
+        findings.append(_f(check, Status.FAIL, "E_TOOL_FAILED", lang,
+                           observed="vector_scan scan",
+                           detail="adapter output is missing or has an invalid header"))
+        return
+    if review:
+        try:
+            short = [r for r in rows if int(r["run_len"]) < 50]
+            rows = [r for r in rows if int(r["run_len"]) >= 50]
+            if any(int(r["run_len"]) < floor or float(r.get("identity", 0)) != 1 for r in short):
+                raise ValueError("invalid short UniVec candidate")
+        except (TypeError, ValueError) as exc:
+            findings.append(_f(check, Status.FAIL, "E_TOOL_FAILED", lang,
+                               observed="vector_scan scan", detail=str(exc)))
+            return
+        for target, records in ((candidates, short), (Path(hits), rows)):
+            temp = target.with_suffix(".tmp")
+            _linear.write_table(temp, header, ([r[key] for key in header] for r in records))
+            temp.replace(target)
+        Path(scan_output).unlink()
+        if metrics is not None:
+            metrics["adapter_short_candidates"] = str(candidates)
+            metrics["adapter_short_count"] = len(short)
+            metrics["adapter_short_min"] = floor
+        if short:
+            findings.append(_f("QC2.ADAPTER.SHORT", Status.NA, "NA_SHORT_VECTOR_REVIEW",
+                               lang, observed=len(short), threshold=floor))
+    elif candidates.exists():
+        # The previous run might have used a different tier policy.
+        candidates.unlink()
+    if junction_review:
+        from ..scripts.vector_junction import FIELDS
+        try:
+            with open(pending, encoding="utf-8", newline="") as h:
+                reader = csv.DictReader(h, delimiter="\t")
+                if tuple(reader.fieldnames or ()) != FIELDS:
+                    raise ValueError("invalid junction table")
+                count = 0
+                for row in reader:
+                    if float(row["identity"]) != 1 or not floor <= int(row["run_len"]) < 50:
+                        raise ValueError("invalid junction match")
+                    count += 1
+            Path(pending).replace(junctions)
+        except (OSError, ValueError, TypeError) as exc:
+            findings.append(_f(check, Status.FAIL, "E_TOOL_FAILED", lang,
+                               observed="vector junction scan", detail=str(exc)))
+            return
+        if metrics is not None:
+            metrics["adapter_junction_candidates"] = str(junctions)
+            metrics["adapter_junction_count"] = count
+        if count:
+            findings.append(_f("QC2.ADAPTER.JUNCTION", Status.NA, "NA_VECTOR_JUNCTION_REVIEW",
+                               lang, observed=count, threshold=floor))
+    elif junctions.exists():
+        junctions.unlink()
     if not rows:
         findings.append(_plain(
-            check, Status.PASS, "no vector/adapter sequence found",
+            check, Status.PASS, "no vector/adapter hit met the reporting criteria",
             observed=0))
         return
     for row in rows[:50]:
-        findings.append(_plain(
-            check, Status.WARN,
-            f"{row.get('name', row.get('seq_id', '?'))}: "
-            f"{row.get('length', '?')} bp match to {row.get('label', '?')}",
-            observed=row.get("length")))
+        findings.append(_f(
+            check, Status.WARN, "W_UNIVEC_MATCH", lang,
+            contig=row["seq"], observed=row["run_len"], detail=row["sources"]))
     if len(rows) > 50:
         findings.append(_plain(
             check, Status.WARN,
@@ -851,9 +929,18 @@ def run(args, cfg: Dict[str, Any], logger, ckpt) -> ModuleResult:
                                                                    "cross_phylum")),
                                        findings, lang)
     else:
-        _run_merge(md, cfg, args.outdir, outdir, logdir, tools, findings, lang)
+        res.metrics["linear"] = _run_linear(
+            md, cfg, args.outdir, outdir, logdir, tools, findings, lang,
+            resume=getattr(args, "resume", True))
+        if res.metrics["linear"]["completed"]:
+            products = [os.path.join(outdir, p) for p in
+                        (_linear.SEQUENCES, _linear.INTERVALS, "linear_status.tsv")]
+            for stem, _, _ in _linear.haplotypes(md):
+                products.extend(os.path.join(outdir, "gx_linear", stem, p) for p in
+                                (_linear.ACTION, _linear.SEQUENCES, _linear.INTERVALS, _linear.RECEIPT))
+            res.metrics["linear_outputs"] = products
 
-    _run_adapter(md, cfg, args.outdir, outdir, logdir, findings, lang, threads)
+    _run_adapter(md, cfg, args.outdir, outdir, logdir, findings, lang, threads, res.metrics)
 
     res.findings.extend(findings)
     res.metrics["outdir"] = outdir

@@ -119,7 +119,8 @@ Each check has a `level` (`FAIL` or `WARN`) and its threshold.
 | `exclude_domain` | `Archaea` | dropped from the ranking |
 | `keep_uncultured` | `false` | whether GTDB placeholder genera are ranked |
 | `taxonomy_gtdb`, `taxonomy_euk`, `taxonomy_viral` | `""` | lineage tables; without them only genome-level hits can be reported |
-| `skip_taxids` | `[]` | taxids to ignore in the sylph report |
+| `skip_taxids` | `[]` | reserved for compatibility, no filtering |
+| `sylph_min_count_correct` | `1` | positive integer for eukaryotes. GTDB and viral screens retain Sylph defaults |
 | `vcf_score_warning_threshold` | `0.05` | variant-score warning |
 | `ref_check_tolerance_percent` | `0.0` | reference length tolerance |
 
@@ -137,22 +138,25 @@ needed to keep a 5% contaminant separable from a clean sample.
 
 | key | default | meaning |
 | :--- | :--- | :--- |
-| `mode` | `probe` | `probe` or `merge`; merge is only valid without a reference path |
-| `probe_length` | `5000` | target probe length in bp |
+| `mode` | `probe` | `linear` is available with any graph and automatic without a reference. `merge` aliases `linear` |
+| `probe_length` | `5000` | total flanking context in bp, 2500 per side by default, plus the ALT length |
 | `probe_mode` | `allele` | `allele` or `haplotype` |
 | `block_gap` / `max_block_span` | `10000` / `100000` | variant block grouping |
 | `min_rank` | `cross_phylum` | minimum taxonomic distance to report |
 | `merge_gap` | `1000` | merge intervals closer than this |
-| `report_min_coverage` | `0.5` | minimum coverage to report an interval |
-| `min_variant_overlap_bp` | `1000` | absolute overlap gate |
+| `report_min_coverage` | `0.5` | taxon coverage of a GX report segment, `cvg_by_tax / seg_len` |
+| `min_variant_overlap_bp` | `1000` | minimum bp shared with the variant region |
 | `skip_snps` | `true` | do not build probes for SNPs |
-| `require_phased` | `true` | require phased genotypes |
+| `require_phased` | `true` | enforce phasing in haplotype mode. Allele mode uses sample membership |
 | `gx_division` | `""` | explicit FCS-GX division, e.g. `anml:primates`. Empty → derived from `species.taxid` |
 | `gx_blast_names_map` | `""` | FCS-GX's `blast_names_mapping.tsv`, used by that derivation |
 | `adapter_match_mode` | `tiered` | `exact` or `tiered`; an exact scan only finds an adapter copied without a single substitution |
 | `adapter_tiers` | `50:0.98,100:0.94,200:0.90` | tiered identity thresholds by hit length |
-| `vector_min_hits` / `vector_min_run` | `5` / `0` | adapter scan filters |
-| `thresholds` | `""` | a calibrated threshold file |
+| `adapter_short_review` | `true` | if tiers start at 50 bp, separately review short exact hits |
+| `adapter_short_min` | `28` | minimum length (20–49 bp) for both segment and link review. Lower values admit more background matches |
+| `adapter_junction_review` | `false` | also check one explicit 0M link at a time, requires short review |
+| `vector_min_hits` / `vector_min_run` | `5` / `0` | exact mode only |
+| `thresholds` | `""` | optional per-rank TSV |
 
 When `gx_division` is empty the division is derived the way `run_gx` derives it
 from `--tax-id`: the gx database's own `blast_div` table first, then the NCBI
@@ -160,9 +164,24 @@ taxdump's `division.dmp` (only unambiguous divisions are mapped), then a
 built-in fallback. If none works, QC2 reports `SKIPPED` rather than asserting a
 wrong direction. The source is recorded in the metrics.
 
-`min_rank` defaults to `cross_phylum`. The closer ranks (`cross_order`,
-`within_order`, `within_family`) had no positive samples in the calibration set
-and are **not calibrated**.
+The default `cross_phylum` scope includes cross-domain, cross-kingdom and cross-phylum calls. Sensitivity to close relatives is limited. The exploratory scopes `cross_order`, `within_order` and `within_family` return NA on an empty screen.
+
+#### Per-rank QC2 thresholds
+
+Set `qc2.thresholds` or pass `pgqc qc2 --thresholds` a tab-separated file. These rows reproduce the built-in gates for the default scope.
+
+```tsv
+rank	min_length	min_coverage	min_score	min_variant_overlap_bp	min_hit_coverage
+cross_domain	300	0.5	0	1000	0.01
+cross_kingdom	200	0.5	0	1000	0.02
+cross_phylum	200	0.5	0	1000	0.02
+```
+
+- `min_length` is the minimum hit or report segment length in bp. A positive `min_score` excludes missing scores. Zero disables the score filter.
+- `min_coverage` measures taxon coverage of a report segment. `min_hit_coverage` measures a single raw hit as a fraction of the full probe. For compatibility, omitting that column or leaving it blank sets both fractions to `min_coverage`. A 1 kb hit on a probe with 5 kb of flanks spans about 16.7% of the probe. A shared fraction of 0.5 would remove it.
+- `min_variant_overlap_bp` counts bases inside the variant region. Hits must also pass the identity, repeat and clustering filters. An allele shorter than the overlap gate cannot supply enough evidence.
+- Rows override global coverage and overlap gates for the listed ranks. To change only report coverage, use `qc2.report_min_coverage` and omit the TSV. A table does not extend the `min_rank` scope.
+- Sample intervals are projections onto the reference. Check the probe ID, carrier and within-probe coordinates in `clusters.tsv` before locating boundaries in the assembly.
 
 ### `qc3`
 

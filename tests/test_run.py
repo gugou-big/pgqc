@@ -288,3 +288,85 @@ def test_run_with_bad_metadata_is_an_error_not_a_traceback(tmp_path, capsys):
     err = capsys.readouterr().err
     assert code == 3
     assert "species.name is required" in err
+
+
+@pytest.mark.parametrize("switch", [("--skip", "qc1"), ("--until", "stats")])
+def test_new_partial_run_never_counts_older_full_results(
+        tmp_path, md_file, capsys, monkeypatch, switch):
+    out = tmp_path / "result"
+    table = {m: _fake(m) for m in cli.PIPELINE if m != "report"}
+    table["report"] = modules.registry["report"]
+    _install(monkeypatch, table)
+    args = ["run", "--metadata", md_file, "--outdir", str(out)]
+    assert cli.main(args) == EXIT_OK
+    capsys.readouterr()
+    old = (out / "qc1/summary.json").read_bytes()
+    assert cli.main(args + list(switch)) == EXIT_SKIP
+    for payload in (_payload(capsys), json.loads((out/"summary.json").read_text(encoding="utf8"))):
+        assert "qc1" in payload["not_run"]
+        assert payload["complete"] is False
+        assert payload["exit_code"] == 4
+    assert (out / "qc1/summary.json").read_bytes() == old
+    assert cli.main(["report","--outdir",str(out),"--lang","zh"])==EXIT_SKIP
+    rerendered=json.loads((out/"summary.json").read_text(encoding="utf8"))
+    assert "qc1" in rerendered["not_run"] and not rerendered["complete"]
+    if switch[0]=="--skip":
+        assert cli.main(["qc1","--outdir",str(out),"--metadata",md_file,"--force"])==EXIT_OK
+        assert cli.main(["report","--outdir",str(out)])==EXIT_OK
+        assert json.loads((out/"summary.json").read_text(encoding="utf8"))["complete"]
+
+
+def test_run_does_not_show_preflight_for_previous_graph(tmp_path,md_file,monkeypatch,capsys):
+    out=tmp_path/"reuse"
+    table={m:_fake(m) for m in cli.PIPELINE if m!="report"}
+    table["validate"]=_fake("validate",status=Status.FAIL)
+    _install(monkeypatch,table)
+    args=["--metadata",md_file,"--outdir",str(out)]
+    assert cli.main(["validate",*args])==EXIT_FAIL
+    assert cli.main(["run",*args])==EXIT_FAIL
+    capsys.readouterr()
+    (tmp_path/"graph.gfa").write_text("new graph file")
+    assert cli.main(["run",*args])==EXIT_OK
+    result=_payload(capsys)
+    assert not next(r for r in result["modules"] if r["module"]=="validate")["ran"]
+    assert (out/"validate/summary.json").is_file()
+    assert cli.main(["report","--outdir",str(out)])==EXIT_OK
+    assert cli.main(["validate",*args])==EXIT_FAIL
+    assert cli.main(["report","--outdir",str(out)])==EXIT_FAIL
+
+
+def test_prepare_options_distinguish_cache_entries(tmp_path, md_file):
+    def params(*switch):
+        parsed = cli.build_parser().parse_args(["prepare", "--metadata", md_file, *switch])
+        return cli._plan(parsed, cli._resolve_config(parsed), "prepare")["params"]
+    default = params()
+    assert params("--no-vcf") != default
+    assert params("--sketch-only") != default
+    walk = tmp_path / "walks.gfa"
+    walk.write_text("A\n")
+    p = params("--rgfa-walks", str(walk))
+    walk.write_text("B\nmore\n")
+    assert p != default and p != params("--rgfa-walks", str(walk))
+
+
+def test_refresh_prepare_after_product_removed(tmp_path, md_file, capsys, monkeypatch):
+    root = tmp_path / "out"
+    ran = []
+    def prepare(args, cfg, logger, ckpt):
+        ran.append("prepare")
+        folder = root / "prepare"
+        folder.mkdir(parents=True, exist_ok=True)
+        artifact = folder / "input.vcf.gz"
+        artifact.write_bytes(b"example")
+        (folder / "prepare_manifest.json").write_text("{}")
+        result = ModuleResult("prepare").add(Finding("PREPARE.TEST", Status.PASS))
+        result.metrics["manifest"] = {"products": {
+            "input": {"path": str(artifact)},
+            "fasta": {"deleted": True, "path": str(folder / "not_kept.fa")}}}
+        return result
+    monkeypatch.setitem(modules.registry, "prepare", prepare)
+    args = ["prepare", "--metadata", md_file, "--outdir", str(root)]
+    assert cli.main(args) == EXIT_OK and len(ran) == 1
+    assert cli.main(args) == EXIT_OK and len(ran) == 1
+    (root / "prepare/input.vcf.gz").unlink()
+    assert cli.main(args) == EXIT_OK and len(ran) == 2

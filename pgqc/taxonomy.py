@@ -62,9 +62,8 @@ def _split_dmp(line: str) -> List[str]:
 class Taxonomy:
     """Lineage queries against an NCBI taxdump directory.
 
-    Nodes are loaded lazily: :meth:`ensure` walks parents until it reaches a
-    node that is already known, so resolving a species costs a few dozen lines
-    of ``nodes.dmp`` rather than the whole file.
+    :meth:`name` reads just the requested scientific name after validating
+    node membership. Lineage queries use :meth:`ensure` to resolve parents.
     """
 
     def __init__(self, taxonomy_dir: str):
@@ -74,7 +73,7 @@ class Taxonomy:
         self._lineage_cache: Dict[int, List[TaxonNode]] = {}
         self._distance_cache: Dict[Tuple[int, int], str] = {}
         self._names_loaded = False
-        self._scanned_offsets: Dict[str, int] = {}
+        self._direct_names: Dict[int, Optional[str]] = {}
 
     # ── loading ──────────────────────────────────────────────────────────
     def _path(self, name: str) -> str:
@@ -233,32 +232,65 @@ class Taxonomy:
         return out
 
     def _load_names_for(self, taxids: Iterable[int]) -> None:
-        want = set(taxids) - set(self.names)
+        want = set(taxids)
+        for taxid in list(want):
+            if taxid in self.names:
+                if taxid in self.nodes:
+                    self.nodes[taxid].name = self.names[taxid]
+                want.remove(taxid)
         if not want:
             return
         with open(self._path("names.dmp"), encoding="utf-8", errors="replace") as fh:
             for line in fh:
+                try:
+                    t = int(line.partition("|")[0])
+                except ValueError:
+                    continue
+                if t not in want:
+                    continue
                 parts = _split_dmp(line)
                 if len(parts) < 4 or parts[3] != "scientific name":
                     continue
-                try:
-                    t = int(parts[0])
-                except ValueError:
-                    continue
-                if t in want:
-                    self.names[t] = parts[1]
-                    if t in self.nodes:
-                        self.nodes[t].name = parts[1]
+                self.names[t] = parts[1]
+                if t in self.nodes:
+                    self.nodes[t].name = parts[1]
+                want.remove(t)
+                if not want:
+                    break
 
     # ── queries ──────────────────────────────────────────────────────────
     def is_known(self, taxid: int) -> bool:
         return self.ensure(taxid)
 
     def name(self, taxid: int) -> Optional[str]:
-        """Scientific name of ``taxid`` (``None`` when unknown)."""
-        if not self.ensure(taxid):
-            return None
-        return self.names.get(taxid)
+        """Read one scientific name without walking the entire parent chain.
+
+        Preflight only needs the ID and name. Keep the fast path separate from
+        self.nodes, whose membership means that ensure() has walked the lineage.
+        A names.dmp entry alone is insufficient evidence for a valid node.
+        """
+        if taxid in self.nodes:
+            return self.names.get(taxid)
+        if taxid in self._direct_names:
+            return self._direct_names[taxid]
+        self._require_files()
+        name = None
+        with open(self._path("nodes.dmp"), encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    if int(line.partition("|")[0]) != taxid:
+                        continue
+                    parts = _split_dmp(line)
+                    if len(parts) < 3:
+                        continue
+                    int(parts[1])  # require a numeric parent in a valid node row
+                except ValueError:
+                    continue
+                self._load_names_for([taxid])
+                name = self.names.get(taxid)
+                break
+        self._direct_names[taxid] = name
+        return name
 
     def rank(self, taxid: int) -> Optional[str]:
         if not self.ensure(taxid):
@@ -290,14 +322,15 @@ class Taxonomy:
         """``{rank: taxid}`` for the lineage of ``taxid``."""
         m: Dict[str, int] = {}
         for node in self.lineage(taxid):
-            if node.rank and node.rank not in m:
-                m[node.rank] = node.taxid
+            current = "superkingdom" if node.rank == "domain" else node.rank
+            if current:
+                m.setdefault(current, node.taxid)
         return m
 
     def name_at_rank(self, taxid: int, rank: str) -> Optional[str]:
         """Scientific name of the ancestor of ``taxid`` at ``rank``."""
         for node in self.lineage(taxid):
-            if node.rank == rank:
+            if node.rank == rank or {node.rank, rank} == {"superkingdom", "domain"}:
                 return self.names.get(node.taxid) or node.name or None
         return None
 
