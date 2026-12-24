@@ -4,6 +4,10 @@ All notable changes to pgqc are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] — 2026-12-24
+
+- Larger report titles, navigation, findings and tables, with a compact grid of tabs on narrow screens.
+
 ## [0.2.1] — 2026-12-24
 
 - The defective example now includes an independent UniVec marker.

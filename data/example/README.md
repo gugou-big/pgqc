@@ -9,7 +9,7 @@ A run in which everything is SKIPPED teaches nothing about the steps, so this
 example deliberately does **not** try to avoid the external tools. Set them up
 first: see [`docs/DEPLOY.md`](../../docs/DEPLOY.md).
 
-[Open a real QC report](https://gugou-big.github.io/pgqc/examples/report.html) · [Download the offline report](https://github.com/gugou-big/pgqc/releases/download/v0.2.1/pgqc-report.html)
+[Open a real QC report](https://gugou-big.github.io/pgqc/examples/report.html) · [Download the offline report](https://github.com/gugou-big/pgqc/releases/download/v0.2.2/pgqc-report.html)
 
 ## Vector screening
 
