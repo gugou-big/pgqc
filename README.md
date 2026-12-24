@@ -8,7 +8,7 @@ pangenome graph before it enters a database. It focuses on assembly and graph QC
 ## Try the real-tool example
 
 Install from a [release](https://github.com/gugou-big/pgqc/releases) or run
-`python -m pip install ".[all]"` in the project directory. Both source
+`python -m pip install ".[all]"` in the project directory. The reference
 fragments ship with the wheel.
 
 ```bash
@@ -20,20 +20,15 @@ Configure external tools and databases before running QC. The
 [quick start](docs/quickstart.md) and [中文指南](docs/quickstart.zh.md)
 include the expected exit codes and independent checks for both examples.
 
-## What's new in 0.2.0
+### Explore the report
 
-- QC1 aggregates distinct reference genomes within each profile. For sparse
-  eukaryote profiles, Sylph's minimum correction count defaults to 1.
-  Use `--sylph-min-count-correct 3` to restore the stricter setting.
-- QC2 uses variant probes by default. Use `pgqc run --qc2-mode linear`
-  or `pgqc qc2 --mode linear` to screen each haplotype on its own. The
-  deprecated `merge` alias now performs the same per-haplotype runs.
-- UniVec hits of 50, 100 and 200 bp require at least 98%, 94% and 90%
-  identity, respectively. Short exact 28–49 bp matches go to a separate
-  review file. Use `--adapter-short-min 25` to include 25–27 bp matches
-  or `--adapter-junction-review` for single 0M graph links.
-- The offline report has a bilingual overview, step tabs, status filters
-  and search. See the [example walkthrough](data/example/README.md).
+[Open the interactive QC report](https://gugou-big.github.io/pgqc/examples/report.html) · [Example guide](data/example/README.md)
+
+The defective graph contains a 35 kb foreign insertion and a separate 58 bp
+vector marker on HG2. Open QC2 to inspect both findings. The report supports
+English and Chinese, status filters and search.
+
+[![PGQC report showing the defective graph](docs/examples/preview.png)](https://gugou-big.github.io/pgqc/examples/report.html)
 
 ## Scope
 

@@ -542,6 +542,9 @@ def _step_report(md: Metadata, cfg: Dict[str, Any], probes_meta: str,
             "--summary", outs["summary"]]
     if thresholds:
         args += ["--thresholds", thresholds]
+    if q2.get("probe_review"):
+        outs["probe_review"] = os.path.join(outdir, "probe_review.tsv")
+        args += ["--output-review", outs["probe_review"]]
 
     try:
         run = S.run_script("qc2_pan_fcs_report", args, logdir, "qc2_pan_fcs_report",
@@ -552,7 +555,8 @@ def _step_report(md: Metadata, cfg: Dict[str, Any], probes_meta: str,
                            observed="qc2_pan_fcs_report", detail=str(exc)))
         return None
 
-    if run.returncode != 0 or not os.path.exists(outs["samples"]):
+    if (run.returncode != 0 or not os.path.exists(outs["samples"])
+            or ("probe_review" in outs and not os.path.isfile(outs["probe_review"]))):
         findings.append(_f(check, Status.FAIL, "E_TOOL_FAILED", lang,
                            observed="qc2_pan_fcs_report",
                            detail=f"exit {run.returncode}: {run.tail(4)}"))
@@ -887,6 +891,8 @@ def run(args, cfg: Dict[str, Any], logger, ckpt) -> ModuleResult:
     os.makedirs(logdir, exist_ok=True)
 
     q2 = {k: v for k, v in cfg.get("qc2", {}).items() if k != "provenance"}
+    # Never attribute an earlier optional screen to a new run.
+    (Path(outdir) / "probe_review.tsv").unlink(missing_ok=True)
     res.params = {"qc2": q2}
     thresholds = str(getattr(args, "thresholds", None) or q2.get("thresholds") or "")
 

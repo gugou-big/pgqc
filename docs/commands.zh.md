@@ -74,6 +74,7 @@ QC1 检查参考路径和 VCF 等位基因，随后用外部参考评估包含�
 | `--min-rank RANK` | 最小分类距离，默认 `cross_phylum` |
 | `--thresholds TSV` | 按分类等级指定的[阈值表](configuration.zh.md) |
 | `--no-adapter-short-review` | 关闭默认的 28–49 bp 完全匹配候选输出 |
+| `--probe-review` | 在 probe 模式另存单条支持的新增候选到 `qc2/probe_review.tsv`，标为 LOW。坐标为探针内从 1 开始的闭区间。同一探针可有多个物种，仅供复核，不改变正式结论。 |
 | `--adapter-short-min BP` | 短候选下限，20–49 之间的整数，默认 28。仅在正式规则从 50 bp 起的 tiered 模式生效 |
 | `--adapter-junction-review` | 额外复核跨单个 0M 连接的短匹配，需要临时磁盘空间 |
 

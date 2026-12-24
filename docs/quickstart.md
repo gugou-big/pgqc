@@ -38,7 +38,7 @@ test "$r" = 2 || exit 1
 pgqc-check-example --variant defective --require-preflight --outdir "$EX/out"
 ```
 
-Compare `PLANTED.tsv` with the results. Six local defects and a 35 kb foreign insertion exercise eight checks. The 35 kb insertion tests containment and QC2. Sylph may leave the genus unassigned at that length.
+Compare `PLANTED.tsv` with the results. The defective example combines six local defects with a 35 kb foreign insertion and a 58 bp UniVec marker. Check for a formal match on segment 11 in `qc2/adapter_hits.tsv`. The 35 kb insertion tests containment and QC2. Sylph may leave the genus unassigned at that length.
 
 To test genus assignment, provide the full reference and donor panel, replace `--bundled` with `--reference "$DATA/chm13_v2.0.fa" --region chr1:1000000-4000000 --foreign "$DATA/contam_multi_species_chroms.fa" --foreign-length 1000000`, use a new output directory and add `--require-genus Escherichia` to the checker.
 

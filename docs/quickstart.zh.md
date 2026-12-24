@@ -38,7 +38,7 @@ test "$r" = 2 || exit 1
 pgqc-check-example --variant defective --require-preflight --outdir "$EX/out"
 ```
 
-请把 `PLANTED.tsv` 与报告对照。六处局部缺陷和一个 35 kb 外源插入共验证八项检测。35 kb 插入可触发包含度异常和 QC2 跨门命中。Sylph 在这个长度可能无法定属。
+请把 `PLANTED.tsv` 与报告对照。示例含六处局部缺陷、35 kb 外源插入和 58 bp 载体标记。请在 `qc2/adapter_hits.tsv` 确认节点 11 全长命中。35 kb 插入可触发包含度异常和 QC2 跨门命中。Sylph 在这个长度可能无法定属。
 
 如需验证定属，请另备完整参考和外源面板，将上面生成命令中的 `--bundled` 换为 `--reference "$DATA/chm13_v2.0.fa" --region chr1:1000000-4000000 --foreign "$DATA/contam_multi_species_chroms.fa" --foreign-length 1000000`。使用新目录并在验收时增加 `--require-genus Escherichia`。
 

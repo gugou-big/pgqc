@@ -136,6 +136,11 @@ def check(out: Path, variant: str, genus: str = "", require_preflight: bool = Fa
     checks["adapter_ran"]=any(r["check_id"]=="QC2.ADAPTER" and r["status"] in {"PASS","WARN"}
                              for r in findings["qc2"])
     checks["adapter_output"]=(out/"qc2/adapter_hits.tsv").read_text(encoding="utf8").startswith("seq\tstart\tend\t")
+    if defective:
+        checks["vector_marker"] = any(
+            r["seq"] == "11" and int(r["start"]) == 0 and int(r["end"]) == 58
+            and int(r["seq_len"]) == 58 and int(r["run_len"]) == 58
+            for r in table(out/"qc2/adapter_hits.tsv"))
     checks["qc3_ran"]=any(f["check_id"]=="QC3.LENGTH" and f["status"] in {"PASS","WARN"}
                           for f in findings["qc3"])
     overall=json.loads((out/"summary.json").read_text(encoding="utf8"))

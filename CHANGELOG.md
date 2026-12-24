@@ -4,6 +4,13 @@ All notable changes to pgqc are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 follows [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] — 2026-12-24
+
+- The defective example now includes an independent UniVec marker.
+  Regenerate older example inputs before using the updated checker.
+- Added an interactive report from the example run.
+- Optional `--probe-review` exports single-support candidates for manual review.
+
 ## [0.2.0] — 2026-12-23
 
 ### Migration

@@ -283,11 +283,14 @@ def test_reference_driven_defects_and_clean_control(tmp_path,example):
         seq=dict(example.read_fasta(str(out/"external.fa")))["scaffold1"]
         assert len(seq)==100000
         graph=(out/"graph.gfa").read_text()
+        assert ("S\t11\t" + example.VECTOR_MARKER + "\n" in graph) == (flag=="defective")
+        assert ("10+,11+,5+" in graph) == (flag=="defective")
+        assert ("NGB00072.2" in (out/"PLANTED.tsv").read_text()) == (flag=="defective")
         assert "L\t7\t+\t7\t+" not in graph
         assert "CHM13#0#scaffold1" in graph
         assert ("L\t9\t+\t9\t+" in graph)==(flag=="defective")
         assert ("P\tHG3#1#short" in graph)==(flag=="defective")
-        assert len(next(example.read_fasta(str(out/"HG2_h2.fa")))[1])==(135000 if flag=="defective" else 100000)
+        assert len(next(example.read_fasta(str(out/"HG2_h2.fa")))[1])==(135058 if flag=="defective" else 100000)
         assert len(next(example.read_fasta(str(out/"reference.fa")))[1])==(90000 if flag=="defective" else 100000)
 
 
@@ -429,3 +432,22 @@ def test_bundled_examples_are_portable(tmp_path, example, variant):
         assert "S\t10\t" not in graph
     with pytest.raises(SystemExit):
         example.main(["--bundled", "--region", "chr2:1-500", "--outdir", str(out)])
+
+def test_probe_review_is_separate():
+    for command in ("run", "qc2"):
+        opts = cli.build_parser().parse_args([command, "--probe-review"])
+        assert cli._resolve_config(opts)["qc2"]["probe_review"]
+    rank = gx.TaxonomicRank.CROSS_PHYLUM
+    before = gx.THRESHOLDS.copy()
+    taxonomy = SimpleNamespace(is_known=lambda x: True, calculate_distance=lambda a,b: rank)
+    args = SimpleNamespace(target_taxid=9606, max_repeat_taxa=10, min_rank="cross_phylum", method="both")
+    hit = gx.Hit("P", 2501, 7227, "r", 1, 1000, 0, query_length=6001)
+    meta = {"P": gx.ProbeMetadata("P", "alt_allele", "chr1", 1, 5001, 2501, 2501, "A", "1",
+                                  1, ".", 6001, 2501, 3500)}
+    data = {"P": [hit]}
+    assert not gx.segments_from_hits(data, meta, taxonomy, args, gx.FilterStats(), 2)
+    rows = gx.single_support_review([], data, meta, taxonomy, args)
+    assert len(rows) == 1 and rows[0]["evidence"] == "LOW"
+    assert rows[0]["s_taxid"] == 7227 and rows[0]["support"] == 1
+    assert not gx.single_support_review([{"probe_id":"P"}], data, meta, taxonomy, args)
+    assert gx.THRESHOLDS == before

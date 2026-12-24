@@ -1685,6 +1685,7 @@ def segments_from_hits(
         args: argparse.Namespace,
         stats: FilterStats,
         min_severity: int,
+        review: bool = False,
 ) -> List[Tuple[SupportSegment, ProbeMetadata]]:
     """Cluster raw hits and convert the surviving clusters.
 
@@ -1725,6 +1726,9 @@ def segments_from_hits(
 
         for rank, rank_hits in hits_by_rank.items():
             threshold = THRESHOLDS[rank]
+            if review and rank in (TaxonomicRank.CROSS_DOMAIN, TaxonomicRank.CROSS_KINGDOM,
+                                    TaxonomicRank.CROSS_PHYLUM):
+                threshold = replace(threshold, min_cluster_size=1)
             clusters = cluster_hits(rank_hits, threshold.max_cluster_gap)
             clusters = filter_clusters_by_rank(clusters, rank, threshold, stats, metadata)
             for cluster in clusters:
@@ -2332,6 +2336,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--report-debug", type=int, default=0,
                    help="Print the parsed structure of the first N report lines.")
     p.add_argument("--output-clusters", required=True)
+    p.add_argument("--output-review", help="additional LOW probe matches for manual review")
     p.add_argument("--output-intervals", required=True)
     p.add_argument("--output-samples", required=True)
     p.add_argument("--summary", required=True)
@@ -2348,6 +2353,25 @@ def validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser):
         parser.error("--merge-gap must be >= 0")
     if args.probe_coalesce_gap < 0:
         parser.error("--probe-coalesce-gap must be >= 0")
+
+
+def single_support_review(formal, hits, metadata, taxonomy, args):
+    """Keep newly detected probes separate. Each probe ID has one carrier set."""
+    present = {row["probe_id"] for row in formal}
+    remaining = {k: v for k, v in hits.items() if k not in present}
+    severity = RANK_SEVERITY[MIN_RANK_MAP[args.min_rank]]
+    candidates = []
+    if args.method == "report":
+        return candidates
+    for seg, meta in segments_from_hits(remaining, metadata, taxonomy, args,
+                                        FilterStats(), severity, review=True):
+        if seg.support != 1 or lift_to_genome_span(meta, seg.start_in_probe, seg.end_in_probe) is None:
+            continue
+        candidates.append(dict(probe_id=seg.probe_id, sample=meta.sample, evidence="LOW",
+                               start_in_probe=seg.start_in_probe, end_in_probe=seg.end_in_probe,
+                               s_taxid=seg.taxid, rank=seg.rank.value, support=seg.support,
+                               fcs_score=seg.fcs_score if seg.fcs_score is not None else ""))
+    return candidates
 
 
 def main():
@@ -2417,6 +2441,10 @@ def main():
     )
 
     print("\nWriting reports...", file=sys.stderr)
+    if args.output_review:
+        candidates = single_support_review(cluster_rows, hits_by_probe, metadata, taxonomy, args)
+        write_tsv(candidates, ["probe_id", "sample", "evidence", "start_in_probe", "end_in_probe",
+                               "s_taxid", "rank", "support", "fcs_score"], args.output_review)
     write_tsv(cluster_rows, CLUSTER_COLUMNS, args.output_clusters)
     write_tsv(interval_rows, INTERVAL_COLUMNS, args.output_intervals)
     write_tsv(sample_rows, SAMPLE_COLUMNS, args.output_samples)

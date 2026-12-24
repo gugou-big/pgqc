@@ -159,6 +159,7 @@ DEFAULTS: Dict[str, Any] = {
         "adapter_short_min": 28,
         # Optional second pass over explicit zero-overlap GFA links.
         "adapter_junction_review": False,
+        "probe_review": False,
         "vector_min_hits": 5,
         "vector_min_run": 0,
         "provenance": {

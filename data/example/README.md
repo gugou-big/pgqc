@@ -9,6 +9,16 @@ A run in which everything is SKIPPED teaches nothing about the steps, so this
 example deliberately does **not** try to avoid the external tools. Set them up
 first: see [`docs/DEPLOY.md`](../../docs/DEPLOY.md).
 
+[Open a real QC report](https://gugou-big.github.io/pgqc/examples/report.html) · [Download the offline report](https://github.com/gugou-big/pgqc/releases/download/v0.2.1/pgqc-report.html)
+
+## Vector screening
+
+The defective graph carries a 58 bp noncoding marker from the UniVec_Core
+record NGB00072.2:12-193 (zero-based offsets 8 to 66, end excluded).
+It follows segment 10 on HG2 haplotype 2. Use a UniVec FASTA that includes
+this record. The checker requires a formal hit spanning all of segment 11.
+Incidental hits within the bacterial insert do not satisfy this check.
+
 ## Generate from the bundled fragments
 
 The Python wheel and source distribution include two public reference
@@ -287,7 +297,7 @@ pgqc-example \
     --variant   defective
 ```
 
-The generator records six local defects and one optional foreign insert in `PLANTED.tsv`.
+The generator records six local defects and an optional foreign insert with a vector marker in `PLANTED.tsv`.
 
 | planted | where | meant to exercise |
 | :--- | :--- | :--- |
@@ -297,9 +307,10 @@ The generator records six local defects and one optional foreign insert in `PLAN
 | `HG3#1#short` is 150 bp | `graph.gfa` | `qc5` short sequence |
 | HG3 total is about 75% of the expected length | `graph.gfa` | `qc4` genome size |
 | `HG1_h1.fa` holds both HG1 alleles | `HG1_h1.fa` | `qc3` length ratio |
+| 58 bp UniVec marker on segment 11 | `graph.gfa` | `qc2` vector screen |
 | 35 kb of *E. coli* as segment `10` on `HG2#2` | `graph.gfa` | `qc1` containment, `qc2` foreign sequence |
 
-The generator selects an unambiguous, high-complexity window from the supplied FASTA. The 35 kb insert takes up 25.9% of the edited 135 kb haplotype. It is spliced into the graph as segment `10`, linked `4 → 10 → 5` and walked by
+The generator selects an unambiguous, high-complexity window from the supplied FASTA. The 35 kb insert takes up 25.9% of the edited 135 kb haplotype. It is spliced into the graph as segment `10`, linked `4 → 10 → 11 → 5` and walked by
 `HG2#2`, so it is part of the submitted assembly rather than something appended
 to a FASTA afterwards. `HG2_h2.fa` is written to match that path, because QC3
 compares the two.

@@ -199,6 +199,9 @@ def _qc2_mode(parser):
     parser.add_argument("--adapter-short-min", type=int, metavar="BP",
                         help="minimum length for exact review candidates (20–49, default 28). "
                              "Shorter matches are more common in unspiked backgrounds.")
+    parser.add_argument("--probe-review", action=argparse.BooleanOptionalAction,
+                        default=None, help="save additional single-support probe candidates "
+                        "for manual review without changing the QC verdict")
     parser.add_argument("--adapter-junction-review", action=argparse.BooleanOptionalAction,
                         default=None, help="also check exact short matches across single 0M GFA links "
                         "(extra graph pass and temporary disk space, default off)")
@@ -227,6 +230,7 @@ def _resolve_config(args: argparse.Namespace,
                         ("adapter_short_review", "qc2.adapter_short_review"),
                         ("adapter_short_min", "qc2.adapter_short_min"),
                         ("adapter_junction_review", "qc2.adapter_junction_review"),
+                        ("probe_review", "qc2.probe_review"),
                         ("mode", "qc2.mode"), ("probe_length", "qc2.probe_length"),
                         ("probe_mode", "qc2.probe_mode"), ("min_rank", "qc2.min_rank"),
                         ("thresholds", "qc2.thresholds"),
@@ -255,6 +259,8 @@ def _resolve_config(args: argparse.Namespace,
         floor = q2["adapter_short_min"]
         if isinstance(floor, bool) or not isinstance(floor, int) or not 20 <= floor < 50:
             raise ValueError("qc2.adapter_short_min must be an integer between 20 and 49 bp")
+        if not isinstance(q2["probe_review"], bool):
+            raise ValueError("qc2.probe_review must be true or false")
         if not isinstance(q2["adapter_junction_review"], bool):
             raise ValueError("qc2.adapter_junction_review must be true or false")
         if q2["adapter_match_mode"] == "tiered":

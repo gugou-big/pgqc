@@ -87,6 +87,7 @@ Foreign contamination.
 | `--min-rank RANK` | minimum taxonomic distance, default `cross_phylum` |
 | `--thresholds TSV` | [per-rank threshold table](configuration.md) |
 | `--no-adapter-short-review` | disable the separate 28–49 bp exact review tier |
+| `--probe-review` | Also save new single-support probes as LOW in `qc2/probe_review.tsv`. Requires probe mode. Probe coordinates are 1-based inclusive. Multiple taxa can appear per probe. This extra hit analysis leaves the formal verdict unchanged. |
 | `--adapter-short-min BP` | minimum exact candidate length, 20–49 bp (default 28). Requires review with a 50 bp first formal tier |
 | `--adapter-junction-review` | also review short matches spanning a single 0M link, using temporary disk space |
 

@@ -96,6 +96,9 @@ INS_LEN = 30                 # bp inserted on the alternate allele
 #: On the 100 kb locus a 35 kb insert supplies ~26% non-host sequence,
 #: clear of the default 20% boundary even with sketch sampling noise.
 FOREIGN_LEN = 35_000
+# UniVec_Core record NGB00072.2:12-193, offsets [8,66). A noncoding
+# marker on a separate segment lets the checker reject incidental hits.
+VECTOR_MARKER = "GCGAATTGGGCCCGACGTCGCATGCTCCCGGCCGCCATGGCGGCCGCGGGAATTCGAT"
 
 #: Minimum k-mer complexity for the planted foreign sequence, as the number of
 #: DISTINCT 31-mers divided by the number of positions.  A sequence of real
@@ -416,8 +419,9 @@ def graph_text(segs: dict[str, str], order: list[str], variant: str, seed: int,
             # the external human assembly) and QC2 should call the insert.
             extra["10"] = foreign
             links.append(("4", "10"))
-            links.append(("10", "5"))
-            paths[4] = ("HG2#2#chr1", ["1", "3", "4", "10", "5", "7"])
+            extra["11"] = VECTOR_MARKER
+            links.extend([("10", "11"), ("11", "5")])
+            paths[4] = ("HG2#2#chr1", ["1", "3", "4", "10", "11", "5", "7"])
 
     paths = [(name.replace("#chr1", "#" + contig), walk) for name, walk in paths]
     lines = ["H\tVN:Z:1.0"]
@@ -671,6 +675,8 @@ def write_planted(path: str, variant: str, foreign: tuple = ()) -> None:
         ]
         if foreign:
             source, length, complexity = foreign
+            rows.append(f"defective\t{len(VECTOR_MARKER)} bp UniVec NGB00072.2 marker on segment 11 of HG2#2"
+                        "\tgraph.gfa\tqc2: vector carry-over")
             rows.append(
                 f"defective\t{length} bp of {source} (k-mer complexity "
                 f"{complexity:.3f}) as segment 10 on HG2#2\tgraph.gfa\t"
